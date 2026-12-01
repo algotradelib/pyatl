@@ -29,9 +29,10 @@ class BacktestResult:
     bars : int
         Bars replayed.
     fills : dict of str to array
-        One row per fill: `time`, `symbol`, `side` ("buy" or "sell"), `quantity`, `price` (slippage
-        included), `commission`, `tax` (sale tax, KRW) and `slippage` (the price per share given up to
-        slippage, already in `price`).
+        One row per fill: `time`, `symbol`, `side` ("buy" or "sell"), `order_id` (the id the replay gave the
+        order that filled; each replay numbers its own), `tag` (the order's tag: "pyatl" for an order from
+        `Context.target`), `quantity`, `price` (slippage included), `commission`, `tax` (sale tax, KRW) and
+        `slippage` (the price per share given up to slippage, already in `price`).
     equity : dict of str to array
         The equity curve: `time`, `equity`, and `period_return`, the library's return since the previous point
         (rounded to eight places), the series its Sharpe and Sortino are computed from. A return is NaN on the
