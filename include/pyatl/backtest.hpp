@@ -29,7 +29,7 @@ namespace nb = nanobind;
 struct Result {
   std::size_t bars{0};
   std::vector<std::int64_t> fill_time;
-  std::vector<std::string> fill_symbol, fill_side;
+  std::vector<std::string> fill_symbol, fill_side, fill_order_id, fill_tag;
   std::vector<double> fill_quantity, fill_price, fill_commission, fill_tax, fill_slippage;
   std::vector<std::int64_t> equity_time;
   std::vector<double> equity, period_return;
@@ -105,11 +105,15 @@ Result result_of(const Engine& engine, std::optional<double> periods_per_year) {
   out.fill_time.reserve(result.executions_.size());
   out.fill_symbol.reserve(result.executions_.size());
   out.fill_side.reserve(result.executions_.size());
+  out.fill_order_id.reserve(result.executions_.size());
+  out.fill_tag.reserve(result.executions_.size());
   for (const auto& execution : result.executions_) {
     const auto& fill = execution.fill_;
     out.fill_time.push_back(to_ns(fill.at_));
     out.fill_symbol.push_back(fill.instrument_.symbol_);
     out.fill_side.push_back(fill.side_ == atl::OrderSide::BUY ? "buy" : "sell");
+    out.fill_order_id.push_back(fill.order_id_);
+    out.fill_tag.push_back(fill.tag_);
     out.fill_quantity.push_back(to_double(fill.quantity_));
     out.fill_price.push_back(to_double(fill.price_));
     out.fill_commission.push_back(to_double(execution.commission_));

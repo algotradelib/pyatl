@@ -31,6 +31,8 @@ nb::dict to_dict(Result r) {
   fills["time"] = array(std::move(r.fill_time));
   fills["symbol"] = nb::cast(r.fill_symbol);
   fills["side"] = nb::cast(r.fill_side);
+  fills["order_id"] = nb::cast(r.fill_order_id);
+  fills["tag"] = nb::cast(r.fill_tag);
   fills["quantity"] = array(std::move(r.fill_quantity));
   fills["price"] = array(std::move(r.fill_price));
   fills["commission"] = array(std::move(r.fill_commission));

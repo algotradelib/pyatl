@@ -38,6 +38,9 @@ def test_a_target_fills_at_the_next_bar_open():
     assert list(result.fills["side"]) == ["buy", "sell"]
     assert list(result.fills["quantity"]) == [10, 10]
     assert list(result.fills["price"]) == [110, 140]  # bar 1's and bar 4's open
+    ids = result.fills["order_id"]
+    assert all(isinstance(i, str) and i for i in ids) and len(set(ids)) == 2
+    assert list(result.fills["tag"]) == ["pyatl", "pyatl"]
     assert float(result.closing_equity) == 100_000_000 + 10 * (140 - 110)
     assert result.halted is None
 
