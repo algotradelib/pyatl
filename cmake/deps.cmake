@@ -1,5 +1,5 @@
 # PYATL_FETCH_DEPS: algotradelib's main branch from GitHub, configured with its own ATL_FETCH_DEPS=ON, so
-# Boost and Eigen are fetched too (see the library's cmake/deps.cmake). OpenSSL comes from the system.
+# the library's dependencies are fetched too (see its cmake/deps.cmake). OpenSSL comes from the system.
 #
 # main, not a pinned commit: the library is experimental, and a change to it that breaks pyatl should show
 # up at once. Pin a release tag once the library has one.

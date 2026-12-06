@@ -2,10 +2,6 @@
 // refilled on every call (a new object per call costs more than the call itself).
 #pragma once
 
-#if !defined(ATL_HAS_EIGEN)
-#error "pyatl needs algotradelib built with ATL_USE_EIGEN=ON (the default)."
-#endif
-
 #include <algotradelib/analytics>
 #include <algotradelib/strategy>
 
