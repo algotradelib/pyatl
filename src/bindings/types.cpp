@@ -105,9 +105,9 @@ void pyatl::bind_types(nb::module_& m) {
       "buy", &order<atl::OrderSide::BUY>, "symbol"_a, "quantity"_a, nb::kw_only(), "limit"_a = nb::none(),
       nb::sig("def buy(self, symbol: str, quantity: int, *, limit: float | None = None) -> None"),
       "Submit one order to buy a number of shares, good for the day.\n\n"
-      "Every call is one more order: in a backtest two calls for 5 shares buy 10. `trade()` sends one\n"
-      "order per symbol and drops the others until that one is accounted for, so there they buy 5, and it\n"
-      "drops an order made in `on_start`. `position` shows an order only once it fills.\n\n"
+      "Every call is one more order. A backtest can work several for one symbol; `trade()` sends one per\n"
+      "symbol and drops the others until that one is accounted for, and drops an order made in `on_start`.\n"
+      "`position` shows an order only once it fills.\n\n"
       "Parameters\n"
       "----------\n"
       "symbol : str\n"

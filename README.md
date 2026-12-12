@@ -114,7 +114,7 @@ If a handler raises, or you press Ctrl-C, the open orders are withdrawn, no hand
 Python delivers Ctrl-C to the main thread only, so a run on another thread does not see it.
 `ctx.cash()` is what may still be spent: cash less what open buys reserve, and `None` in `on_start`.
 The run sends one order per symbol until that one is accounted for: a target waits, and a `buy` or `sell` is dropped, as is one in `on_start`.
-Two `buy` calls for 5 shares buy 10 in a backtest and 5 here.
+For two `buy` calls on one symbol, a backtest can work both orders, and this run sends at most one.
 
 ## The result
 
