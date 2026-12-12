@@ -57,7 +57,7 @@ void pyatl::bind_types(nb::module_& m) {
       "The runner sends the orders the difference from the current position and working orders needs; a\n"
       "target set at a bar's close fills at the next bar's open (with `fill=\"decision-close\"`, at the\n"
       "symbol's last observed close when the target was set; with `fill=\"next-close\"`, at the next bar's\n"
-      "close).\n\n"
+      "close). Set it once per symbol in a handler call: the orders of two targets can add up.\n\n"
       "Parameters\n"
       "----------\n"
       "symbol : str\n"
