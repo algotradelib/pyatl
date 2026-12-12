@@ -104,6 +104,20 @@ def test_on_start_is_called_once_before_the_first_bar(run, tmp_path):
     assert strategy.calls == ["start", "bar", "bar", "stop"]
 
 
+def test_a_warmup_target_is_not_sent_when_the_symbols_dates_differ(tmp_path):
+    class Once:
+        def on_bar(self, ctx, bar):
+            if bar.close == 100:
+                ctx.target(bar.symbol, 5)
+
+    data = {
+        "005930": frame([100, 110], days=["2024-01-02", "2024-01-04"]),
+        "000660": frame([200, 210], days=["2024-01-03", "2024-01-04"]),
+    }
+    result = pyatl.trade(Once(), data, journal=tmp_path / "run.jsonl", warmup=1)
+    assert len(result.orders["order_id"]) == 0
+
+
 def test_a_buy_above_the_cash_is_refused_and_counted(tmp_path):
     class Buys:
         def on_bar(self, ctx, bar):

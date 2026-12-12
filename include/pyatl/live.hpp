@@ -119,6 +119,7 @@ struct LiveLifecycle {
 
   Adapter adapter;
   Failure* failure;
+  TimePoint first_trading_end;
 
   template <class Ctx>
   void on_start(Ctx& ctx) {
@@ -136,7 +137,7 @@ struct LiveLifecycle {
 
 protected:
   template <class Ctx, class Handler>
-  void call(Ctx& ctx, Handler handler) {
+  void call(Ctx& ctx, Handler handler, bool sends = true) {
     if (failure->raised()) {
       return;
     }
@@ -148,6 +149,9 @@ protected:
       failure->keep(std::move(error));
       return;
     }
+    if (!sends) {
+      return;
+    }
     for (auto& target : deferred.targets) {
       ctx.submit(std::move(target));
     }
@@ -157,18 +161,20 @@ protected:
 struct LiveOnBar : LiveLifecycle<PyOnBar> {
   template <class Ctx>
   void on_bar(Ctx& ctx, const atl::strategy::BarEvent& event) {
-    call(ctx, [&](auto& deferred) {
+    const auto handler = [&](auto& deferred) {
       adapter.on_bar(deferred, event);
-    });
+    };
+    call(ctx, handler, first_trading_end <= event.period_end_);
   }
 };
 
 struct LiveOnBars : LiveLifecycle<PyOnBars> {
   template <class Ctx>
   void on_bars(Ctx& ctx, const atl::strategy::BarSlice& slice) {
-    call(ctx, [&](auto& deferred) {
+    const auto handler = [&](auto& deferred) {
       adapter.on_bars(deferred, slice);
-    });
+    };
+    call(ctx, handler, first_trading_end <= slice.period_end_);
   }
 };
 
@@ -362,8 +368,8 @@ inline TradeResult trade(
     };
     try {
       const auto result = handlers.takes_bar() ?
-        trade_with(LiveOnBar{{PyOnBar{{&handlers}}, &failure}}) :
-        trade_with(LiveOnBars{{PyOnBars{{&handlers}}, &failure}});
+        trade_with(LiveOnBar{{PyOnBar{{&handlers}}, &failure, market_settings.start_}}) :
+        trade_with(LiveOnBars{{PyOnBars{{&handlers}}, &failure, market_settings.start_}});
       ending = ending_text(result);
       if (result.report_) {
         refused = result.report_->orders_guard_refused_ + result.report_->orders_binding_refused_;
