@@ -51,11 +51,10 @@ A strategy is any object with these methods; it needs no base class.
 
 | Method | Called |
 | --- | --- |
+| `on_start(ctx)` | once, before the first bar (optional) |
 | `on_bar(ctx, bar)` | for each bar, in time order |
 | `on_bars(ctx, bars)` | once per period, with every symbol's bar for it (instead of `on_bar`) |
 | `on_stop(ctx)` | after the last bar (optional) |
-
-Set the strategy up in `__init__`: `on_start` is not supported.
 
 - `bar`: `symbol`, `time` (the period end, ns since the epoch, UTC), `open`, `high`, `low`, `close`, `volume`.
 - `ctx`: `now`, `target(symbol, quantity)`, `position(symbol)`, `cash()`.
@@ -87,6 +86,22 @@ For a sequence you build as one long table, `feed_bars(symbol, time, open=..., h
 Each feed is checked before any of it runs: a symbol's bars must move forward in time, and no bar may end before the bar fed before it.
 The bars still run through the C++ engine one at a time; in our measurements, feeding in blocks took no longer than one `backtest()` call over the same bars.
 
+## A mock run
+
+`trade()` runs the same strategy through algotradelib's live trading loop, with its order checks and its journal.
+It is a mock run: the broker is an in-memory market made from your daily bars, and no real order is sent.
+
+```python
+result = pyatl.trade(Hold(), {"005930": frame}, journal="run.jsonl", commission=0.00015, sell_tax=0.002)
+print(result.ending, result.cash, result.positions)
+```
+
+The market moves through the bars without waiting, and the run ends with the data: open orders are withdrawn and positions are kept.
+Each run needs a new journal file.
+If a handler raises, or you press Ctrl-C, the open orders are withdrawn, no handler is called again, and the exception is raised.
+Python delivers Ctrl-C to the main thread only, so a run on another thread does not see it.
+`ctx.cash()` is what may still be spent: cash less what open buys reserve, and `None` in `on_start`.
+
 ## The result
 
 `BacktestResult` holds the fills (with commission, sale tax and slippage), the equity curve, the library's summary (total return, Sharpe, Sortino, maximum drawdown, turnover, costs paid), and what did not go as asked: refused orders with the library's reason, orders left unfilled, gaps, bars whose equity could not be valued, and the lowest cash if it went below zero.
@@ -98,7 +113,8 @@ The fills and the equity curve are columns (NumPy arrays, and lists for the symb
 Early.
 It backtests Korean (KRX) stocks with target positions in whole shares.
 A position below zero needs `shorts=True`; no borrow is modelled.
-Other markets, limit orders and live trading are not supported yet.
+`trade()` runs on a mock broker only.
+Other markets, limit orders and trading at a real broker are not supported yet.
 
 ## Acknowledgements
 

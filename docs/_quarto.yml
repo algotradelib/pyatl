@@ -62,6 +62,11 @@ quartodoc:
         - backtest
         - Replay
         - BacktestResult
+    - title: Mock run
+      desc: "Run a strategy through the live trading loop on a mock broker; no real order is sent."
+      contents:
+        - trade
+        - TradeResult
     - title: Strategy interface
       desc: "What a strategy handler receives."
       contents:

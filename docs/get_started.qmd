@@ -4,7 +4,7 @@ title: "Get started"
 
 ## A first backtest
 
-A strategy is any object with `on_bar(ctx, bar)` (one bar at a time) or `on_bars(ctx, bars)` (every symbol's bar for a period at once), and optionally `on_stop(ctx)`.
+A strategy is any object with `on_bar(ctx, bar)` (one bar at a time) or `on_bars(ctx, bars)` (every symbol's bar for a period at once), and optionally `on_start(ctx)` and `on_stop(ctx)`.
 `ctx.target(symbol, quantity)` states how many shares to hold; the order fills at the next bar's open.
 With `fill="decision-close"` it fills at the symbol's last close when the target was set instead, the convention of backtests that trade on the close; that is optimistic, since a real order cannot trade at a close already seen.
 With `fill="next-close"` it fills at the next bar's close instead; that prices daily or shorter bars, and an order that would fill on a weekly or longer bar halts the replay.
@@ -83,3 +83,22 @@ print(same.closing_equity == result.closing_equity)
 
 `feed_bars` takes one long block (a symbol, a time and the prices per row), which is the fastest way to feed a sequence you generate.
 Each feed is checked before any of it runs: a symbol's bars must move forward in time, and no bar may end before the bar fed before it.
+
+## A mock run
+
+`trade()` runs the same strategy through the library's live trading loop.
+It is a mock run: the broker is an in-memory market made from the bars, and no real order is sent.
+
+```{python}
+import tempfile
+
+with tempfile.TemporaryDirectory() as folder:
+    run = pyatl.trade(
+        Crossover(), {"005930": frame}, journal=f"{folder}/run.jsonl", commission=0.00015, sell_tax=0.002
+    )
+print(run.ending, run.cash, run.positions)
+pd.DataFrame(run.orders).head()
+```
+
+The run ends with the data: open orders are withdrawn and positions are kept.
+Each run needs a new journal file, which records every order.

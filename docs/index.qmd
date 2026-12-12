@@ -40,7 +40,7 @@ NumPy is its only Python dependency; the examples read data with pandas, install
 
 ## Where to go next
 
-- [Get started](get_started.qmd): a first backtest, its result, and a replay you feed yourself.
+- [Get started](get_started.qmd): a first backtest, its result, a replay you feed yourself, and a mock run.
 - [Reference](reference/index.qmd): the functions and classes.
 - [Defining the replay sequence](guides/replay.qmd): rolling windows and resampled paths.
 - [Measures of your own](guides/measures.qmd): computing what the result does not report.
@@ -51,4 +51,5 @@ NumPy is its only Python dependency; the examples read data with pandas, install
 Early.
 pyatl backtests Korean (KRX) stocks with target positions in whole shares.
 A position below zero needs `shorts=True`; no borrow is modelled.
-Other markets, limit orders and live trading are not supported yet.
+`trade()` runs on a mock broker only.
+Other markets, limit orders and trading at a real broker are not supported yet.
