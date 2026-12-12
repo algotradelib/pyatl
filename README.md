@@ -57,7 +57,7 @@ A strategy is any object with these methods; it needs no base class.
 | `on_stop(ctx)` | after the last bar (optional) |
 
 - `bar`: `symbol`, `time` (the period end, ns since the epoch, UTC), `open`, `high`, `low`, `close`, `volume`.
-- `ctx`: `now`, `target(symbol, quantity)`, `position(symbol)`, `cash()`.
+- `ctx`: `now`, `target(symbol, quantity)`, `buy(symbol, quantity)`, `sell(symbol, quantity)`, `position(symbol)`, `cash()`.
 
 Both are valid only during the call; keep the numbers, not the objects.
 
@@ -65,8 +65,20 @@ Both are valid only during the call; keep the numbers, not the objects.
 The time is a `time` column or a pandas `DatetimeIndex`, as datetime64; integer times are refused.
 [`examples/sma_crossover.py`](examples/sma_crossover.py) is a complete strategy.
 
-A target's orders fill at the next bar's open.
-`fill="decision-close"` fills them at the symbol's last close when the target was set instead, the convention of backtests that trade on the close.
+`target` states how many shares to hold; `buy` and `sell` each submit one order, good for the day:
+
+```python
+ctx.buy("005930", 5)  # a market order for 5 shares
+ctx.sell("005930", 5)
+ctx.buy("005930", 5, limit=9900)  # a limit order
+```
+
+A limit is put on the tick grid on the safe side: a buy down, a sell up.
+Every call is one more order, and `position` does not change until it fills, so a limit order that waits is sent again if the next bar asks for it.
+One handler call takes either a target or orders for a symbol, not both.
+
+Market orders, a target's included, fill at the next bar's open.
+`fill="decision-close"` fills them at the symbol's last close when the order was decided instead, the convention of backtests that trade on the close.
 It is optimistic: a real order cannot trade at a close already seen.
 `fill="next-close"` fills them at the next bar's close instead; it prices daily or shorter bars, and an order that would fill on a weekly or longer bar halts the replay.
 
@@ -101,6 +113,8 @@ Each run needs a new journal file.
 If a handler raises, or you press Ctrl-C, the open orders are withdrawn, no handler is called again, and the exception is raised.
 Python delivers Ctrl-C to the main thread only, so a run on another thread does not see it.
 `ctx.cash()` is what may still be spent: cash less what open buys reserve, and `None` in `on_start`.
+The run sends one order per symbol until that one is accounted for: a target waits, and a `buy` or `sell` is dropped, as is one in `on_start`.
+Two `buy` calls for 5 shares buy 10 in a backtest and 5 here.
 
 ## The result
 
@@ -111,10 +125,10 @@ The fills and the equity curve are columns (NumPy arrays, and lists for the symb
 ## Status
 
 Early.
-It backtests Korean (KRX) stocks with target positions in whole shares.
+It backtests Korean (KRX) stocks in whole shares.
 A position below zero needs `shorts=True`; no borrow is modelled.
 `trade()` runs on a mock broker only.
-Other markets, limit orders and trading at a real broker are not supported yet.
+Other markets, stop orders, cancelling an order and trading at a real broker are not supported yet.
 
 ## Acknowledgements
 

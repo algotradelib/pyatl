@@ -9,6 +9,10 @@ A strategy is any object with `on_bar(ctx, bar)` (one bar at a time) or `on_bars
 With `fill="decision-close"` it fills at the symbol's last close when the target was set instead, the convention of backtests that trade on the close; that is optimistic, since a real order cannot trade at a close already seen.
 With `fill="next-close"` it fills at the next bar's close instead; that prices daily or shorter bars, and an order that would fill on a weekly or longer bar halts the replay.
 
+`ctx.buy(symbol, quantity)` and `ctx.sell(symbol, quantity)` submit one order instead, at the market or, with `limit=`, at that price or better for the day.
+Every call is one more order, and `ctx.position(symbol)` does not change until it fills.
+One handler call takes either a target or orders for a symbol, not both.
+
 ```{python}
 import numpy as np
 import pandas as pd
@@ -100,5 +104,6 @@ print(run.ending, run.cash, run.positions)
 pd.DataFrame(run.orders).head()
 ```
 
+The run sends one order per symbol until that one is accounted for: a target waits, and a `buy` or `sell` is dropped, as is one in `on_start`.
 The run ends with the data: open orders are withdrawn and positions are kept.
 Each run needs a new journal file, which records every order.
