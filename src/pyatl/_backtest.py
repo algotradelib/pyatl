@@ -30,9 +30,9 @@ class BacktestResult:
         Bars replayed.
     fills : dict of str to array
         One row per fill: `time`, `symbol`, `side` ("buy" or "sell"), `order_id` (the id the replay gave the
-        order that filled; each replay numbers its own), `tag` (the order's tag: "pyatl" for an order from
-        `Context.target`), `quantity`, `price` (slippage included), `commission`, `tax` (sale tax, KRW) and
-        `slippage` (the price per share given up to slippage, already in `price`).
+        order that filled; each replay numbers its own), `tag` (the order's tag, "pyatl"), `quantity`, `price`
+        (slippage included), `commission`, `tax` (sale tax, KRW) and `slippage` (the price per share given up to
+        slippage, already in `price`).
     equity : dict of str to array
         The equity curve: `time`, `equity`, and `period_return`, the library's return since the previous point
         (rounded to eight places), the series its Sharpe and Sortino are computed from. A return is NaN on the
@@ -195,15 +195,15 @@ class Replay:
     scale : int
         Decimal places kept when prices and volumes are converted to exact decimals.
     shorts : bool
-        Whether a target below zero may sell shares not held. Off by default: such a sale is refused whole as
+        Whether a sale may sell shares not held. Off by default: such a sale is refused whole as
         `quantity_not_sellable`, so a long position targeted below zero is not closed either. On, the sale fills
         like any other (taxed by `sell_tax`, its proceeds added to cash) and the position is valued at each bar's
         close; no borrow, fee, margin or recall is modelled. Since the proceeds count as cash, `ctx.cash()`
         includes them, and leverage through shorts does not show in `lowest_cash` or `overdrawn_bars`.
     fill : str
-        The price a target's orders fill at, on the next eligible bar of that symbol, stamped at its period end.
+        The price a market order fills at, on the next eligible bar of that symbol, stamped at its period end.
         "next-open" (the default) is that bar's open. "decision-close" is the symbol's last observed close when
-        the target was set, before slippage: the convention of backtests that trade on the close. It is
+        the order was decided, before slippage: the convention of backtests that trade on the close. It is
         optimistic, since a real order cannot trade at a close already seen. After a gap in the symbol's data
         that close can be days old; with no close seen yet, the order fills at the next bar's open. "next-close"
         is that bar's close: the price basis of backtests that fill on the next bar's close, a price convention,
@@ -387,15 +387,15 @@ def backtest(
     scale : int
         Decimal places kept when prices and volumes are converted to exact decimals.
     shorts : bool
-        Whether a target below zero may sell shares not held. Off by default: such a sale is refused whole as
+        Whether a sale may sell shares not held. Off by default: such a sale is refused whole as
         `quantity_not_sellable`, so a long position targeted below zero is not closed either. On, the sale fills
         like any other (taxed by `sell_tax`, its proceeds added to cash) and the position is valued at each bar's
         close; no borrow, fee, margin or recall is modelled. Since the proceeds count as cash, `ctx.cash()`
         includes them, and leverage through shorts does not show in `lowest_cash` or `overdrawn_bars`.
     fill : str
-        The price a target's orders fill at, on the next eligible bar of that symbol, stamped at its period end.
+        The price a market order fills at, on the next eligible bar of that symbol, stamped at its period end.
         "next-open" (the default) is that bar's open. "decision-close" is the symbol's last observed close when
-        the target was set, before slippage: the convention of backtests that trade on the close. It is
+        the order was decided, before slippage: the convention of backtests that trade on the close. It is
         optimistic, since a real order cannot trade at a close already seen. After a gap in the symbol's data
         that close can be days old; with no close seen yet, the order fills at the next bar's open. "next-close"
         is that bar's close: the price basis of backtests that fill on the next bar's close, a price convention,

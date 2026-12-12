@@ -22,6 +22,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace pyatl {
@@ -93,14 +94,18 @@ struct LiveAccount {
   }
 };
 
-/** The library's context, holding a handler's targets back until the handler has returned. */
+/** The library's context, holding a handler's targets and orders back until the handler has returned. */
 template <class Ctx>
 struct DeferredContext {
   Ctx& ctx;
-  std::vector<atl::strategy::TargetPosition> targets;
+  std::vector<std::variant<atl::strategy::TargetPosition, atl::strategy::OrderIntent>> stated; // in call order
 
   void submit(atl::strategy::TargetPosition target) {
-    targets.push_back(std::move(target));
+    stated.emplace_back(std::move(target));
+  }
+
+  void submit(atl::strategy::OrderIntent intent) {
+    stated.emplace_back(std::move(intent));
   }
 
   auto portfolio() const {
@@ -152,8 +157,13 @@ protected:
     if (!sends) {
       return;
     }
-    for (auto& target : deferred.targets) {
-      ctx.submit(std::move(target));
+    for (auto& instruction : deferred.stated) {
+      std::visit(
+        [&ctx](auto& one) {
+          ctx.submit(std::move(one));
+        },
+        instruction
+      );
     }
   }
 };

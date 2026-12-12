@@ -2,9 +2,12 @@
 // refilled on every call (a new object per call costs more than the call itself).
 #pragma once
 
+#include <pyatl/series.hpp>
+
 #include <algotradelib/analytics>
 #include <algotradelib/strategy>
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +15,8 @@
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace pyatl {
 
@@ -63,6 +68,9 @@ public:
       target.tag_ = "pyatl";
       static_cast<Ctx*>(p)->submit(std::move(target));
     };
+    order_ = [](void* p, atl::strategy::OrderIntent intent) {
+      static_cast<Ctx*>(p)->submit(std::move(intent));
+    };
     position_ = [](void* p, const atl::InstrumentId& id) {
       return static_cast<Ctx*>(p)->portfolio().net_quantity_of(id);
     };
@@ -74,6 +82,8 @@ public:
 
   void unbind() noexcept {
     ctx_ = nullptr;
+    targeted_.clear();
+    ordered_.clear();
   }
 
   std::int64_t now() const {
@@ -84,7 +94,29 @@ public:
   /** Asks the runner to hold `quantity` of `symbol`; it sends what the difference needs. */
   void target(const std::string& symbol, std::int64_t quantity) {
     require_bound();
-    submit_(ctx_, id_of(symbol), quantity);
+    const auto& id = id_of(symbol);
+    refuse_mixed(ordered_, id);
+    targeted_.push_back(&id);
+    submit_(ctx_, id, quantity);
+  }
+
+  /**
+   * @brief Submits one day order: at the market, or at `limit` put on the tick grid (a buy down, a sell up).
+   * @throws std::invalid_argument before anything is recorded.
+   */
+  void order(atl::OrderSide side, const std::string& symbol, std::int64_t quantity, std::optional<double> limit) {
+    require_bound();
+    const auto& id = id_of(symbol);
+    if (quantity <= 0) {
+      throw std::invalid_argument("quantity is above 0");
+    }
+    const auto size = atl::strategy::SizeSpec::quantity(atl::Decimal64(quantity, 0));
+    auto intent = limit ?
+      atl::strategy::OrderIntent::limit(id, side, size, limit_price(*limit, side)) :
+      atl::strategy::OrderIntent::market(id, side, size);
+    refuse_mixed(targeted_, id);
+    ordered_.push_back(&id);
+    order_(ctx_, intent.with_tag("pyatl"));
   }
 
   /** The net quantity held. Raises if the snapshot's sum overflowed (never read that as flat). */
@@ -122,10 +154,32 @@ private:
     return found->second;
   }
 
+  static atl::strategy::Price limit_price(double limit, atl::OrderSide side) {
+    if (!std::isfinite(limit) || limit <= 0) {
+      throw std::invalid_argument("limit is a finite price above 0");
+    }
+    const auto& rule = market::price_rule();
+    const auto rounded = atl::analytics::round_scalar_to_tick(limit, rule, side, market::price_scale);
+    const auto price = rounded ? atl::strategy::Price::checked(*rounded, rule) : std::nullopt;
+    if (!price || price->value().coefficient() <= 0) {
+      throw std::invalid_argument("limit is not a price above 0 on the tick grid");
+    }
+    return *price;
+  }
+
+  static void refuse_mixed(const std::vector<const atl::InstrumentId*>& stated, const atl::InstrumentId& id) {
+    if (std::find(stated.begin(), stated.end(), &id) != stated.end()) {
+      throw std::invalid_argument(id.symbol_ + " has both a target and a buy or sell in this call");
+    }
+  }
+
   const std::unordered_map<std::string, atl::InstrumentId>* ids_;
   atl::Currency currency_;
   void* ctx_{nullptr};
+  // The symbols this call has stated, each by its address in `ids_`.
+  std::vector<const atl::InstrumentId*> targeted_, ordered_;
   void (*submit_)(void*, const atl::InstrumentId&, std::int64_t){nullptr};
+  void (*order_)(void*, atl::strategy::OrderIntent){nullptr};
   std::optional<atl::Decimal64> (*position_)(void*, const atl::InstrumentId&){nullptr};
   std::optional<atl::Decimal64> (*cash_)(void*, const atl::Currency&){nullptr};
   std::int64_t now_{0};

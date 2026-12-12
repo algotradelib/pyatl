@@ -71,8 +71,8 @@ def trade(
     Parameters
     ----------
     strategy : object
-        As for `backtest()`. Its targets are sent once the handler has returned. `ctx.cash()` is what may still be
-        spent (cash less what open buys reserve), and None in `on_start`.
+        As for `backtest()`. Its targets and orders are sent once the handler has returned. `ctx.cash()` is what may
+        still be spent (cash less what open buys reserve), and None in `on_start`.
     data : mapping of str to frame
         Symbol to daily bars, as `backtest()` takes them.
     journal : str or path
@@ -80,7 +80,7 @@ def trade(
     broker : str
         "mock", the only broker supported yet.
     warmup : int
-        How many periods the strategy is shown first, as history: its targets on them are not sent.
+        How many periods the strategy is shown first, as history: its targets and orders on them are not sent.
     interval : str
         "1d", the only interval supported yet.
     stamp, cash, commission, min_commission, sell_tax, slippage_ticks, scale
@@ -102,8 +102,11 @@ def trade(
     raised. Python delivers Ctrl-C to the main thread only.
 
     An order refused by the run's checks or the mock broker, such as a buy above the cash left, is counted in
-    `refused` and not listed in `orders`. So is a target set in `on_stop`: the run is already stopping, and it is not
-    sent.
+    `refused` and not listed in `orders`. So is a target, `buy` or `sell` in `on_stop`: the run is already stopping, and
+    it is not sent.
+
+    One order per symbol is sent until it is accounted for. A target waits for that; a `buy` or `sell` is dropped, as is
+    one in `on_start`, and is not counted in `refused`.
     """
     if broker != "mock":
         raise ValueError(f"broker {broker!r} is not supported yet; only 'mock' is")

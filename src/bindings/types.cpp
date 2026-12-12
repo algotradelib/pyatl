@@ -6,8 +6,38 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 
+#include <cstdint>
+#include <optional>
+#include <stdexcept>
+#include <string>
+
 namespace nb = nanobind;
 using namespace nb::literals;
+
+namespace pyatl {
+namespace {
+
+/** An `int` as a quantity: another type raises TypeError, an `int` past 64 bits ValueError. */
+std::int64_t quantity_of(nb::handle value) {
+  const auto index = nb::steal(PyNumber_Index(value.ptr()));
+  if (!index.is_valid()) {
+    throw nb::python_error();
+  }
+  const auto quantity = PyLong_AsLongLong(index.ptr());
+  if (quantity == -1 && PyErr_Occurred() != nullptr) {
+    PyErr_Clear();
+    throw std::invalid_argument("quantity is out of range");
+  }
+  return quantity;
+}
+
+template <atl::OrderSide Side>
+void order(Context& ctx, const std::string& symbol, nb::handle quantity, std::optional<double> limit) {
+  ctx.order(Side, symbol, quantity_of(quantity), limit);
+}
+
+} // namespace
+} // namespace pyatl
 
 void pyatl::bind_types(nb::module_& m) {
   nb::class_<Bar>(
@@ -69,7 +99,52 @@ void pyatl::bind_types(nb::module_& m) {
       "Raises\n"
       "------\n"
       "ValueError\n"
-      "    If the symbol is not one of the replay's.\n"
+      "    If the symbol is not one of the replay's, or this handler call already bought or sold it.\n"
+    )
+    .def(
+      "buy", &order<atl::OrderSide::BUY>, "symbol"_a, "quantity"_a, nb::kw_only(), "limit"_a = nb::none(),
+      nb::sig("def buy(self, symbol: str, quantity: int, *, limit: float | None = None) -> None"),
+      "Submit one order to buy a number of shares, good for the day.\n\n"
+      "Every call is one more order: in a backtest two calls for 5 shares buy 10. `trade()` sends one\n"
+      "order per symbol and drops the others until that one is accounted for, so there they buy 5, and it\n"
+      "drops an order made in `on_start`. `position` shows an order only once it fills.\n\n"
+      "Parameters\n"
+      "----------\n"
+      "symbol : str\n"
+      "    One of the replay's symbols.\n"
+      "quantity : int\n"
+      "    The shares to buy, above 0.\n"
+      "limit : float, optional\n"
+      "    The highest price to pay, rounded down to the tick grid. None is a market order, which fills as\n"
+      "    a target's does.\n\n"
+      "Raises\n"
+      "------\n"
+      "ValueError\n"
+      "    If the symbol is not one of the replay's or has a target in this handler call, the quantity is\n"
+      "    not above 0, or the limit is not finite and above 0, rounded too. Nothing is submitted.\n"
+      "TypeError\n"
+      "    If the quantity is not an int.\n"
+    )
+    .def(
+      "sell", &order<atl::OrderSide::SELL>, "symbol"_a, "quantity"_a, nb::kw_only(), "limit"_a = nb::none(),
+      nb::sig("def sell(self, symbol: str, quantity: int, *, limit: float | None = None) -> None"),
+      "Submit one order to sell a number of shares, good for the day.\n\n"
+      "As `buy`. Selling more than is held is refused whole, unless the replay was made with\n"
+      "`shorts=True`.\n\n"
+      "Parameters\n"
+      "----------\n"
+      "symbol : str\n"
+      "    One of the replay's symbols.\n"
+      "quantity : int\n"
+      "    The shares to sell, above 0.\n"
+      "limit : float, optional\n"
+      "    The lowest price to take, rounded up to the tick grid. None is a market order.\n\n"
+      "Raises\n"
+      "------\n"
+      "ValueError\n"
+      "    As `buy`.\n"
+      "TypeError\n"
+      "    As `buy`.\n"
     )
     .def(
       "position", &Context::position, "symbol"_a,

@@ -35,6 +35,15 @@ inline atl::Currency currency() {
 
 inline constexpr atl::Country country = atl::Country::KR;
 
+/** @brief The decimal places prices are quoted in. */
+inline constexpr std::uint8_t price_scale = 0;
+
+/** @brief The tick grid of every symbol. */
+inline const atl::PriceRule& price_rule() {
+  static const atl::PriceRule rule = atl::krx::equity_price_rule();
+  return rule;
+}
+
 inline atl::InstrumentId instrument_of(const std::string& symbol) {
   return atl::InstrumentId{country, atl::Venue::COMBINED, symbol};
 }
@@ -46,7 +55,7 @@ inline atl::Instrument reference_of(const std::string& symbol) {
   instrument.type_ = atl::SecurityType::STOCK;
   instrument.currency_ = currency();
   instrument.lot_size_ = atl::Decimal64(1, 0);
-  instrument.price_rule_ = atl::krx::equity_price_rule();
+  instrument.price_rule_ = price_rule();
   return instrument;
 }
 
