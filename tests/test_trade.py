@@ -49,9 +49,29 @@ class Crossover:
             ctx.target(bar.symbol, 100 if sum(closes[-3:]) / 3 > sum(closes[-8:]) / 8 else 0)
 
 
+class Orders:
+    """Market orders, and limits off the tick grid."""
+
+    def __init__(self):
+        self.seen = {}
+
+    def on_bar(self, ctx, bar):
+        step = self.seen.get(bar.symbol, 0) % 4
+        self.seen[bar.symbol] = self.seen.get(bar.symbol, 0) + 1
+        if step == 0:
+            ctx.buy(bar.symbol, 5)
+            ctx.buy(bar.symbol, 2)
+        elif step == 1:
+            ctx.buy(bar.symbol, 3, limit=bar.close - 250.5)
+        elif step == 2:
+            ctx.sell(bar.symbol, 4, limit=bar.close + 250.5)
+        else:
+            ctx.sell(bar.symbol, 2)
+
+
 @pytest.fixture(scope="module")
 def reference(tmp_path_factory):
-    """The same rule as a C++ program, built against the installed library."""
+    """The same rules as a C++ program, built against the installed library."""
     if shutil.which("cmake") is None:
         pytest.skip("needs CMake")
     build = tmp_path_factory.mktemp("reference")
@@ -62,22 +82,26 @@ def reference(tmp_path_factory):
     return next(path for path in build.rglob("reference*") if path.is_file() and path.suffix in ("", ".exe"))
 
 
-def test_fills_equal_a_cpp_run_of_the_same_rule(reference, tmp_path):
+@pytest.mark.parametrize(("strategy", "mode"), [(Crossover, "targets"), (Orders, "orders"), (Orders, "backtest")])
+def test_fills_equal_a_cpp_run_of_the_same_rule(reference, tmp_path, strategy, mode):
     rng = np.random.default_rng(3)
     data = {s: frame(np.round(50_000 + np.cumsum(rng.normal(0, 400, 60)), -2)) for s in ("005930", "000660")}
-    result = pyatl.trade(
-        Crossover(), data, journal=tmp_path / "run.jsonl", commission=0.00015, sell_tax=0.002, slippage_ticks=1
-    )
+    costs = {"commission": 0.00015, "sell_tax": 0.002, "slippage_ticks": 1}
+    if mode == "backtest":
+        result = pyatl.backtest(strategy(), data, **costs)
+    else:
+        result = pyatl.trade(strategy(), data, journal=tmp_path / "run.jsonl", **costs)
+        assert result.ending == "clean"
     rows = "".join(
         f"{symbol} {day.value // 10**9} {bar.open:.0f} {bar.high:.0f} {bar.low:.0f} {bar.close:.0f}\n"
         for symbol, bars in data.items()
         for day, bar in bars.iterrows()
     )
-    output = subprocess.run([reference], input=rows, capture_output=True, text=True, check=True).stdout
+    output = subprocess.run([reference, mode], input=rows, capture_output=True, text=True, check=True).stdout
     expected = [line.split() for line in output.splitlines()]
     columns = ("time", "symbol", "side", "order_id", "quantity", "price", "commission", "tax")
     assert len(expected) >= 4
-    assert result.ending == "clean"
+    assert strategy is Crossover or {3, 4} <= set(result.fills["quantity"])  # the limit orders fill too
     for name, values in zip(columns, zip(*expected), strict=True):
         kind = type(result.fills[name][0])
         assert list(result.fills[name]) == [kind(value) for value in values], name
@@ -148,14 +172,28 @@ def test_refused_orders_are_counted(tmp_path):
     assert (result.ending, result.refused, result.positions) == ("clean", 1, {"005930": 5})
 
 
-def test_an_exception_withdraws_the_run_and_sends_nothing_its_handler_asked_for(tmp_path):
+def test_two_buys_in_one_call_send_one_order(tmp_path):
+    class BuysTwice:
+        def on_bar(self, ctx, bar):
+            if bar.close == 100:
+                ctx.buy(bar.symbol, 5)
+                ctx.buy(bar.symbol, 5)
+
+    data = {"005930": frame([100, 110, 120])}
+    assert list(pyatl.backtest(BuysTwice(), data).fills["quantity"]) == [5, 5]
+    result = pyatl.trade(BuysTwice(), data, journal=tmp_path / "run.jsonl")
+    assert (result.positions, list(result.orders["quantity"])) == ({"005930": 5}, [5])
+
+
+@pytest.mark.parametrize("ask", ["target", "buy"])
+def test_an_exception_withdraws_the_run_and_sends_nothing_its_handler_asked_for(tmp_path, ask):
     class Breaks:
         def __init__(self):
             self.calls = []
 
         def on_bar(self, ctx, bar):
             self.calls.append(bar.symbol)
-            ctx.target(bar.symbol, 10)
+            getattr(ctx, ask)(bar.symbol, 10)
             if bar.symbol == "000660":
                 raise ZeroDivisionError("from the strategy")
 

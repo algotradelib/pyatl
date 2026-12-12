@@ -108,6 +108,43 @@ def test_an_exception_in_the_strategy_reaches_the_caller():
         pyatl.backtest(Broken(), {"005930": frame([1, 2])})
 
 
+def test_a_refused_buy_or_sell_leaves_nothing_behind():
+    nan, inf = float("nan"), float("inf")
+
+    class Refused:
+        def __init__(self):
+            self.seen = 0
+
+        def on_bar(self, ctx, bar):
+            self.seen += 1
+            if self.seen == 1:
+                for order in (ctx.buy, ctx.sell):
+                    for quantity in (0, -1, 2**70):
+                        with pytest.raises(ValueError, match="quantity"):
+                            order("005930", quantity)
+                    for quantity in (1.0, "1", None):
+                        with pytest.raises(TypeError):
+                            order("005930", quantity)
+                    for limit in (0, -1.0, nan, inf, 1e30):
+                        with pytest.raises(ValueError, match="limit"):
+                            order("005930", 1, limit=limit)
+                    with pytest.raises(ValueError, match="unknown symbol"):
+                        order("000000", 1)
+                with pytest.raises(ValueError, match="limit"):
+                    ctx.buy("005930", 1, limit=0.5)  # rounds down to 0
+                ctx.target("005930", 3)  # the refused calls did not count as orders
+                with pytest.raises(ValueError, match="both a target and a buy or sell"):
+                    ctx.buy("005930", 1)
+            elif self.seen == 2:
+                ctx.buy("005930", 1)
+                with pytest.raises(ValueError, match="both a target and a buy or sell"):
+                    ctx.target("005930", 0)
+
+    result = pyatl.backtest(Refused(), {"005930": frame([100, 110, 120])})
+    assert list(result.fills["quantity"]) == [3, 1]
+    assert result.refused["symbol"] == [] and result.rejected["symbol"] == []
+
+
 def test_ctx_outside_a_handler_raises():
     class Keep:
         def on_bar(self, ctx, bar):
