@@ -104,6 +104,17 @@ def test_on_start_is_called_once_before_the_first_bar(run, tmp_path):
     assert strategy.calls == ["start", "bar", "bar", "stop"]
 
 
+def test_a_buy_above_the_cash_is_refused_and_counted(tmp_path):
+    class Buys:
+        def on_bar(self, ctx, bar):
+            ctx.target(bar.symbol, 100)
+
+    result = pyatl.trade(Buys(), {"005930": frame([100, 110])}, journal=tmp_path / "run.jsonl", cash=1_000)
+    assert result.ending == "clean"
+    assert len(result.orders["order_id"]) == 0
+    assert result.refused > 0
+
+
 def test_an_exception_withdraws_the_run_and_sends_nothing_its_handler_asked_for(tmp_path):
     class Breaks:
         def __init__(self):

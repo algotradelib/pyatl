@@ -27,6 +27,9 @@ class TradeResult:
     orders : dict of str to array
         One row per order the mock broker accepted: `time`, `symbol`, `side`, `order_id`, `quantity` and `status`
         ("filled" or "canceled").
+    refused : int
+        How many orders the run's checks refused and did not send, such as a buy above the cash left.
+        An order asked for again at the next bar counts again.
     cash : float
         The account's cash at the end, KRW.
     positions : dict of str to float
@@ -38,6 +41,7 @@ class TradeResult:
     ending: str
     fills: dict[str, Any]
     orders: dict[str, Any]
+    refused: int
     cash: float
     positions: dict[str, float]
     journal: str
@@ -97,7 +101,7 @@ def trade(
     If a handler raises, or on Ctrl-C, open orders are withdrawn, no handler is called again and the exception is
     raised. Python delivers Ctrl-C to the main thread only.
 
-    A buy above the cash left and a sale of shares not held are not sent, and the result does not list them.
+    A buy above the cash left is not sent: `refused` counts it, and `orders` does not list it.
     """
     if broker != "mock":
         raise ValueError(f"broker {broker!r} is not supported yet; only 'mock' is")

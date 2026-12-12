@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -43,6 +44,7 @@ struct TradeResult {
   std::vector<std::string> order_symbol, order_side, order_id, order_status;
   std::vector<std::string> fill_symbol, fill_side, fill_order_id;
   std::vector<double> order_quantity, fill_quantity, fill_price, fill_commission, fill_tax;
+  std::size_t refused{0};
   double cash{0};
   std::vector<std::pair<std::string, double>> positions;
 };
@@ -245,9 +247,10 @@ inline const char* order_status_text(atl::OrderStatus status) {
   }
 }
 
-inline TradeResult trade_result_of(const atl::mock::Market& market, std::string ending) {
+inline TradeResult trade_result_of(const atl::mock::Market& market, std::string ending, std::size_t refused) {
   TradeResult out;
   out.ending = std::move(ending);
+  out.refused = refused;
   for (const auto& order : market.order_history({}).orders_) {
     const std::string side = order.side_ == atl::OrderSide::BUY ? "buy" : "sell";
     out.order_time.push_back(to_ns(*order.ordered_at_));
@@ -346,6 +349,7 @@ inline TradeResult trade(
   atl::runner::StopSource stop;
   Failure failure(stop);
   std::string ending, unclean;
+  std::size_t refused = 0;
   {
     nb::gil_scoped_release released;
     const auto trade_with = [&](auto adapter) {
@@ -361,6 +365,9 @@ inline TradeResult trade(
         trade_with(LiveOnBar{{PyOnBar{{&handlers}}, &failure}}) :
         trade_with(LiveOnBars{{PyOnBars{{&handlers}}, &failure}});
       ending = ending_text(result);
+      if (result.report_) {
+        refused = result.report_->orders_guard_refused_ + result.report_->orders_binding_refused_;
+      }
       if (result.end_ != atl::live::RunEnd::CLEAN) {
         unclean = ending;
       }
@@ -379,7 +386,7 @@ inline TradeResult trade(
   if (!unclean.empty()) {
     throw std::runtime_error(unclean);
   }
-  return trade_result_of(mock, std::move(ending));
+  return trade_result_of(mock, std::move(ending), refused);
 }
 
 } // namespace pyatl

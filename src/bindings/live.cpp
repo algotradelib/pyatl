@@ -37,6 +37,7 @@ nb::dict to_dict(TradeResult r) {
   d["ending"] = r.ending;
   d["fills"] = fills;
   d["orders"] = orders;
+  d["refused"] = r.refused;
   d["cash"] = r.cash;
   d["positions"] = positions;
   return d;
