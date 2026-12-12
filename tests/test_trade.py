@@ -186,6 +186,7 @@ def ctrl_c():
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="os.kill ends the process on Windows")
+@pytest.mark.skipif("CI" in os.environ, reason="a real Ctrl-C depends on how the runner starts the tests")
 def test_ctrl_c_between_handlers_withdraws_the_run(tmp_path, ctrl_c):
     class Interrupted:
         def __init__(self):
