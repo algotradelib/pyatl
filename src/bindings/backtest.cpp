@@ -1,9 +1,9 @@
 // Replay: one run, fed from Python, finished into a dict. The only binding file that compiles the engine.
+#include "arrays.hpp"
 #include "bindings.hpp"
 
 #include <pyatl/backtest.hpp>
 
-#include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
@@ -19,14 +19,6 @@ using Times = nb::ndarray<const std::int64_t, nb::ndim<1>, nb::c_contig, nb::dev
 using Values = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::cpu>;
 
 nb::dict to_dict(Result r) {
-  auto array = [](auto values) {
-    using T = typename decltype(values)::value_type;
-    auto* owned = new std::vector<T>(std::move(values));
-    nb::capsule owner(owned, [](void* p) noexcept {
-      delete static_cast<std::vector<T>*>(p);
-    });
-    return nb::ndarray<nb::numpy, T, nb::ndim<1>>(owned->data(), {owned->size()}, owner);
-  };
   nb::dict fills;
   fills["time"] = array(std::move(r.fill_time));
   fills["symbol"] = nb::cast(r.fill_symbol);

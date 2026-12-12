@@ -41,6 +41,18 @@ struct Handlers {
     on_bar = method("on_bar");
     on_bars = method("on_bars");
     on_stop = method("on_stop");
+    if (on_bar.is_none() == on_bars.is_none()) {
+      throw nb::type_error(
+        takes_bar() ?
+          "a strategy defines on_bar or on_bars, not both: on_bar receives each bar, "
+          "on_bars every instrument's bar for a period at once" :
+          "a strategy must define on_bar(ctx, bar) or on_bars(ctx, bars)"
+      );
+    }
+  }
+
+  bool takes_bar() const {
+    return !on_bar.is_none();
   }
 };
 

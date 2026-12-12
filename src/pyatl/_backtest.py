@@ -249,12 +249,7 @@ class Replay:
         for symbol in symbols:
             if not isinstance(symbol, str):
                 raise TypeError(f"a symbol is a str (keeping leading zeros, '005930'), not {type(symbol).__name__}")
-        settings = _core.Settings()
-        settings.cash = _decimal(cash)
-        settings.commission = _decimal(commission)
-        settings.min_commission = _decimal(min_commission)
-        settings.sell_tax = _decimal(sell_tax)
-        settings.slippage_ticks = slippage_ticks
+        settings = _settings(cash, commission, min_commission, sell_tax, slippage_ticks)
         settings.shorts = shorts
         settings.fill = fill
         if periods_per_year is not None:
@@ -436,6 +431,16 @@ def backtest(
     )
     replay.feed(data)
     return replay.finish()
+
+
+def _settings(cash: Any, commission: Any, min_commission: Any, sell_tax: Any, slippage_ticks: int) -> _core.Settings:
+    settings = _core.Settings()
+    settings.cash = _decimal(cash)
+    settings.commission = _decimal(commission)
+    settings.min_commission = _decimal(min_commission)
+    settings.sell_tax = _decimal(sell_tax)
+    settings.slippage_ticks = slippage_ticks
+    return settings
 
 
 def _decimal(value: Any) -> str:

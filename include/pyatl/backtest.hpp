@@ -1,7 +1,8 @@
-// One replay: the engine, the bars fed to it in order, and its result. The only header that includes the engine.
+// One replay: the engine, the bars fed to it in order, and its result.
 #pragma once
 
 #include <pyatl/adapters.hpp>
+#include <pyatl/fills.hpp>
 #include <pyatl/series.hpp>
 
 #include <algotradelib/backtest>
@@ -50,20 +51,6 @@ struct Result {
   bool buying_power_is_ledger_cash{false};
   double periods_per_year{NAN};
 };
-
-/** The library's market-price preset named by `Settings::fill`. */
-inline atl::backtest::MarketPrice parse_fill(const std::string& text) {
-  if (text == "next-open") {
-    return atl::backtest::MarketPrice::NEXT_OPEN;
-  }
-  if (text == "decision-close") {
-    return atl::backtest::MarketPrice::DECISION_CLOSE;
-  }
-  if (text == "next-close") {
-    return atl::backtest::MarketPrice::NEXT_CLOSE;
-  }
-  throw std::invalid_argument("unknown fill '" + text + "' (next-open, decision-close, next-close)");
-}
 
 inline double to_double_or_nan(const std::optional<atl::Decimal64>& value) {
   return value ? to_double(*value) : NAN;
@@ -246,27 +233,10 @@ public:
       config.instruments_.push_back(market::reference_of(symbol));
     }
     last_.resize(symbols_.size());
-    const auto fills =
-      atl::backtest::NextBarFillModel(
-        atl::backtest::CommissionModel::of(
-          atl::Decimal64::parse(settings.commission), atl::Decimal64::parse(settings.min_commission)
-        ),
-        atl::backtest::SlippageModel::of_ticks(settings.slippage_ticks)
-      )
-        .with_sell_tax(atl::backtest::SellTax{atl::Decimal64::parse(settings.sell_tax), market::country})
-        .with_market_price(parse_fill(settings.fill));
+    const auto fills = fill_model_of(settings);
 
     handlers_ = std::make_unique<Handlers>(strategy, ids_, market::currency());
-    const bool bar = !handlers_->on_bar.is_none(), bars = !handlers_->on_bars.is_none();
-    if (bar == bars) {
-      throw nb::type_error(
-        bar ?
-          "a strategy defines on_bar or on_bars, not both: on_bar receives each bar, "
-          "on_bars every instrument's bar for a period at once" :
-          "a strategy must define on_bar(ctx, bar) or on_bars(ctx, bars)"
-      );
-    }
-    if (bar) {
+    if (handlers_->takes_bar()) {
       engine_ = std::make_unique<EngineOf<PyOnBar>>(PyOnBar{{handlers_.get()}}, std::move(config), fills);
     } else {
       engine_ = std::make_unique<EngineOf<PyOnBars>>(PyOnBars{{handlers_.get()}}, std::move(config), fills);
