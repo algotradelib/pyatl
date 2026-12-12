@@ -177,8 +177,16 @@ def test_an_exception_withdraws_the_run_and_sends_nothing_its_handler_asked_for(
         pyatl.trade(Crossover(), data, journal=path)
 
 
+@pytest.fixture
+def ctrl_c():
+    """Ctrl-C raises, also where the tests were started with it ignored (a background job)."""
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    yield
+    signal.signal(signal.SIGINT, before)
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="os.kill ends the process on Windows")
-def test_ctrl_c_between_handlers_withdraws_the_run(tmp_path):
+def test_ctrl_c_between_handlers_withdraws_the_run(tmp_path, ctrl_c):
     class Interrupted:
         def __init__(self):
             self.calls = []
