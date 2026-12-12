@@ -26,17 +26,21 @@ nanobind_add_module(_core STABLE_ABI NB_STATIC LTO
     src/bindings/series.cpp
     src/bindings/backtest.cpp
 )
-# The extension's own headers: compiled into it, never installed.
-target_include_directories(_core PRIVATE include)
-target_link_libraries(_core PRIVATE algotradelib::algotradelib)
+# A module of its own: the live run needs Boost.JSON's library, which a backtest does not.
+nanobind_add_module(_live STABLE_ABI NB_STATIC LTO src/bindings/live.cpp)
 # The library's target brings OpenSSL, Boost.JSON and (with some toolchains) OpenMP onto the link line for its broker
-# sessions; a backtest uses none of them. Linking only what is used leaves the extension depending on system
-# libraries alone, so a wheel needs nothing bundled. MSVC already records a DLL only when its symbols are used.
-target_link_options(_core PRIVATE
-    $<$<PLATFORM_ID:Darwin>:LINKER:-dead_strip_dylibs>
-    $<$<PLATFORM_ID:Linux>:LINKER:--as-needed>
-)
-install(TARGETS _core LIBRARY DESTINATION pyatl)
+# sessions; a backtest uses none of them. Linking only what is used leaves _core depending on system libraries alone,
+# so a wheel needs nothing bundled for it. MSVC already records a DLL only when its symbols are used.
+foreach(module _core _live)
+    # The extension's own headers: compiled into it, never installed.
+    target_include_directories(${module} PRIVATE include)
+    target_link_libraries(${module} PRIVATE algotradelib::algotradelib)
+    target_link_options(${module} PRIVATE
+        $<$<PLATFORM_ID:Darwin>:LINKER:-dead_strip_dylibs>
+        $<$<PLATFORM_ID:Linux>:LINKER:--as-needed>
+    )
+endforeach()
+install(TARGETS _core _live LIBRARY DESTINATION pyatl)
 
 # Type stubs for _core, so editors know Bar and Context.
 nanobind_add_stub(_core_stub
