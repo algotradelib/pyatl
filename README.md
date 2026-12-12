@@ -74,6 +74,7 @@ ctx.buy("005930", 5, limit=9900)  # a limit order
 ```
 
 A limit is put on the tick grid on the safe side: a buy down, a sell up.
+One within floating-point error of a whole won, such as `1000 * 1.005`, counts as that won first.
 Every call is one more order, and `position` does not change until it fills, so a limit order that waits is sent again if the next bar asks for it.
 One handler call takes either a target or orders for a symbol, not both.
 
