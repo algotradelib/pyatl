@@ -373,7 +373,7 @@ inline TradeResult trade(
       ending = ending_text(result);
       if (const auto& report = result.report_) {
         refused = report->orders_unbuildable_ + report->orders_guard_refused_ + report->orders_binding_refused_ +
-          report->orders_broker_refused_;
+          report->orders_broker_refused_ + report->stop_handler_refused_;
       }
       if (result.end_ != atl::live::RunEnd::CLEAN) {
         unclean = ending;

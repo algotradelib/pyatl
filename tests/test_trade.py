@@ -118,7 +118,7 @@ def test_a_warmup_target_is_not_sent_when_the_symbols_dates_differ(tmp_path):
     assert len(result.orders["order_id"]) == 0
 
 
-def test_a_buy_above_the_cash_is_refused_and_counted(tmp_path):
+def test_refused_orders_are_counted(tmp_path):
     class Buys:
         def on_bar(self, ctx, bar):
             ctx.target(bar.symbol, 100)
@@ -136,6 +136,16 @@ def test_a_buy_above_the_cash_is_refused_and_counted(tmp_path):
     data = {"005930": frame([100, 100]), "000660": frame([100, 200])}
     result = pyatl.trade(BuysBeforeItsBar(), data, journal=tmp_path / "two.jsonl", cash=1_000, warmup=1)
     assert (result.ending, result.refused, len(result.orders["order_id"])) == ("clean", 1, 0)
+
+    class SellsInOnStop:
+        def on_bar(self, ctx, bar):
+            ctx.target(bar.symbol, 5)
+
+        def on_stop(self, ctx):
+            ctx.target("005930", 0)
+
+    result = pyatl.trade(SellsInOnStop(), {"005930": frame([100, 110])}, journal=tmp_path / "stop.jsonl")
+    assert (result.ending, result.refused, result.positions) == ("clean", 1, {"005930": 5})
 
 
 def test_an_exception_withdraws_the_run_and_sends_nothing_its_handler_asked_for(tmp_path):

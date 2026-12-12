@@ -102,7 +102,8 @@ def trade(
     raised. Python delivers Ctrl-C to the main thread only.
 
     An order refused by the run's checks or the mock broker, such as a buy above the cash left, is counted in
-    `refused` and not listed in `orders`.
+    `refused` and not listed in `orders`. So is a target set in `on_stop`: the run is already stopping, and it is not
+    sent.
     """
     if broker != "mock":
         raise ValueError(f"broker {broker!r} is not supported yet; only 'mock' is")
