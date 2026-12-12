@@ -1,9 +1,8 @@
 // The C++ strategies the library runs, each forwarding to a duck-typed Python object.
 //
 // The library detects handlers at compile time and refuses a strategy that declares both on_bar and
-// on_bars, so there is one adapter per bar handler, chosen by what the Python class defines. on_stop is
-// always declared and calls Python only if the class defines it. on_start is not offered: no driver the
-// library ships calls it (run_backtest refuses a class that defines it).
+// on_bars, so there is one adapter per bar handler, chosen by what the Python class defines. on_start and on_stop
+// are always declared and call Python only if the class defines them.
 //
 // The GIL is held for the whole replay: taking it per call costs ~50 ns and collapses under threads.
 #pragma once
@@ -26,7 +25,7 @@ struct Handlers {
   Bar* bar;
   std::vector<nb::object> slice_pool; // on_bars: one bar object per instrument, reused
   std::vector<Bar*> slice_ptrs;
-  nb::object on_bar, on_bars, on_stop; // None when the class lacks it
+  nb::object on_start, on_bar, on_bars, on_stop; // None when the class lacks it
 
   explicit Handlers(
     nb::handle strategy, const std::unordered_map<std::string, atl::InstrumentId>& ids, atl::Currency currency
@@ -38,6 +37,7 @@ struct Handlers {
     auto method = [&](const char* name) {
       return nb::hasattr(strategy, name) ? nb::object(strategy.attr(name)) : nb::none();
     };
+    on_start = method("on_start");
     on_bar = method("on_bar");
     on_bars = method("on_bars");
     on_stop = method("on_stop");
@@ -77,12 +77,23 @@ struct LifecycleHandlers {
   Handlers* h;
 
   template <class Ctx>
+  void on_start(Ctx& ctx) {
+    call(h->on_start, ctx);
+  }
+
+  template <class Ctx>
   void on_stop(Ctx& ctx) {
-    if (h->on_stop.is_none()) {
+    call(h->on_stop, ctx);
+  }
+
+private:
+  template <class Ctx>
+  void call(const nb::object& handler, Ctx& ctx) {
+    if (handler.is_none()) {
       return;
     }
     Bound bound(*h, ctx);
-    h->on_stop(h->ctx_obj);
+    handler(h->ctx_obj);
   }
 };
 

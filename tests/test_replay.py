@@ -400,6 +400,9 @@ def test_a_handler_cannot_feed_or_finish_its_own_replay(where, caught):
 @pytest.mark.parametrize("state", ["unfinished", "finished", "failed"])
 def test_a_strategy_that_keeps_its_replay_is_collected(state):
     class Keeper:
+        def on_start(self, ctx):
+            pass
+
         def on_bar(self, ctx, bar):
             if bar.close > 50:
                 raise ValueError("fail on purpose")

@@ -172,9 +172,9 @@ class Replay:
     Parameters
     ----------
     strategy : object
-        An object with `on_bar(ctx, bar)` or `on_bars(ctx, bars)` (not both), and optionally `on_stop(ctx)`.
-        A target set at a bar's close fills at the next bar's open (see `fill`). `on_start` is refused: the library's
-        replay never calls it, so set up in `__init__`.
+        An object with `on_bar(ctx, bar)` or `on_bars(ctx, bars)` (not both), and optionally `on_start(ctx)`,
+        called once before the first bar, and `on_stop(ctx)`. A target set at a bar's close fills at the next
+        bar's open (see `fill`); one set in `on_start`, where `ctx.now` is 0, at the first bar's open.
     symbols : sequence of str
         Every symbol the replay may receive. Their order breaks ties between bars of the same period.
     interval : str
@@ -361,9 +361,9 @@ def backtest(
     Parameters
     ----------
     strategy : object
-        An object with `on_bar(ctx, bar)` or `on_bars(ctx, bars)` (not both), and optionally `on_stop(ctx)`.
-        A target set at a bar's close fills at the next bar's open (see `fill`). `on_start` is refused: the library's
-        replay never calls it, so set up in `__init__`.
+        An object with `on_bar(ctx, bar)` or `on_bars(ctx, bars)` (not both), and optionally `on_start(ctx)`,
+        called once before the first bar, and `on_stop(ctx)`. A target set at a bar's close fills at the next
+        bar's open (see `fill`); one set in `on_start`, where `ctx.now` is 0, at the first bar's open.
     data : mapping of str to frame
         Symbol to bars. Each value is a pandas or polars DataFrame, or a mapping of arrays, with `open`
         (optional), `high`, `low`, `close`, `volume`, and the time as a `time` column or a pandas

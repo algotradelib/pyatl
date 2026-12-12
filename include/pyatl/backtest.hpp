@@ -214,10 +214,6 @@ public:
     if (periods_per_year_ && !(std::isfinite(*periods_per_year_) && *periods_per_year_ > 0)) {
       throw std::invalid_argument("periods_per_year is a finite number above 0, or None to count it");
     }
-    if (nb::hasattr(strategy, "on_start")) {
-      // The library's replay never calls on_start; a setup step that silently never runs is worse than none.
-      throw nb::type_error("on_start is not called by algotradelib's replay; do the setup in __init__");
-    }
     atl::backtest::ReplayConfig config;
     config.cash_ = atl::Decimal64::parse(settings.cash);
     config.currency_ = market::currency();
@@ -336,7 +332,8 @@ public:
     }
     for (
       const auto* object :
-      {&handlers_->ctx_obj, &handlers_->bar_obj, &handlers_->on_bar, &handlers_->on_bars, &handlers_->on_stop}
+      {&handlers_->ctx_obj, &handlers_->bar_obj, &handlers_->on_start, &handlers_->on_bar, &handlers_->on_bars,
+        &handlers_->on_stop}
     ) {
       if (const int status = visit(object->ptr())) {
         return status;

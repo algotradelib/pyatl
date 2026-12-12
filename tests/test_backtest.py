@@ -99,15 +99,6 @@ def test_on_stop_is_called_after_the_last_bar():
     assert strategy.calls == ["bar", "bar", "stop"]
 
 
-def test_on_start_is_refused_because_the_replay_never_calls_it():
-    class Starts:
-        def on_start(self, ctx): ...
-        def on_bar(self, ctx, bar): ...
-
-    with pytest.raises(TypeError, match="on_start is not called"):
-        pyatl.backtest(Starts(), {"005930": frame([1])})
-
-
 def test_an_exception_in_the_strategy_reaches_the_caller():
     class Broken:
         def on_bar(self, ctx, bar):
