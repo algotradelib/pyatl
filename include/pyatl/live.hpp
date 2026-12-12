@@ -371,8 +371,9 @@ inline TradeResult trade(
         trade_with(LiveOnBar{{PyOnBar{{&handlers}}, &failure, market_settings.start_}}) :
         trade_with(LiveOnBars{{PyOnBars{{&handlers}}, &failure, market_settings.start_}});
       ending = ending_text(result);
-      if (result.report_) {
-        refused = result.report_->orders_guard_refused_ + result.report_->orders_binding_refused_;
+      if (const auto& report = result.report_) {
+        refused = report->orders_unbuildable_ + report->orders_guard_refused_ + report->orders_binding_refused_ +
+          report->orders_broker_refused_;
       }
       if (result.end_ != atl::live::RunEnd::CLEAN) {
         unclean = ending;

@@ -128,6 +128,15 @@ def test_a_buy_above_the_cash_is_refused_and_counted(tmp_path):
     assert len(result.orders["order_id"]) == 0
     assert result.refused > 0
 
+    class BuysBeforeItsBar:
+        def on_bar(self, ctx, bar):
+            if bar.symbol == "005930":
+                ctx.target("000660", 8)  # priced at the bar before: the checks pass it, the mock broker does not
+
+    data = {"005930": frame([100, 100]), "000660": frame([100, 200])}
+    result = pyatl.trade(BuysBeforeItsBar(), data, journal=tmp_path / "two.jsonl", cash=1_000, warmup=1)
+    assert (result.ending, result.refused, len(result.orders["order_id"])) == ("clean", 1, 0)
+
 
 def test_an_exception_withdraws_the_run_and_sends_nothing_its_handler_asked_for(tmp_path):
     class Breaks:
