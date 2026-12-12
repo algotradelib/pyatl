@@ -26,9 +26,9 @@ def test_backtest_is_the_function_not_a_module():
 def test_every_public_name_is_documented(name):
     doc = inspect.getdoc(getattr(pyatl, name)) or ""
     assert doc.strip(), name
-    if name in ("backtest", "Replay"):
+    if name in ("backtest", "Replay", "trade"):
         assert "Parameters\n----------" in doc, name
-    if name in ("BacktestResult", "Replay", "Bar", "Context"):
+    if name in ("BacktestResult", "Replay", "TradeResult", "Bar", "Context"):
         # A class with attributes documents them in its own section; quartodoc otherwise links a summary table
         # to attribute sections it does not render.
         assert "Attributes\n----------" in doc, name
