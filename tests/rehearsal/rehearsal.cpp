@@ -9,6 +9,8 @@
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <memory>
 #include <string>
 #include <tuple>
@@ -21,13 +23,18 @@ namespace {
 /**
  * The mock broker's session, with faults named in `fault`: "refused cancel" refuses the first cancel; "hand order"
  * places a buy of 2 on the first symbol beside the run, "outside" one of 20 on the last; "duplicate" lists the first
- * order twice.
+ * order twice; "unfinished" lists the bar in progress as the newest row, as a broker does.
  */
 class Faulty : public atl::BlockingSession<atl::mock::MockClient> {
 public:
-  Faulty(atl::mock::Market& market, std::string fault, atl::InstrumentId first, atl::InstrumentId last)
+  Faulty(
+    atl::mock::Market& market, std::string fault, atl::InstrumentId first, atl::InstrumentId last,
+    const std::vector<atl::BarSeries>* all = nullptr
+  )
   : BlockingSession(std::make_shared<atl::mock::MockClient>(market), atl::mock::MockAccount{}),
     fault(std::move(fault)),
+    market_(&market),
+    all_(all),
     first_(std::move(first)),
     last_(std::move(last)) {
     if (has("refused cancel")) {
@@ -58,6 +65,25 @@ public:
     return answer;
   }
 
+  auto bars(const atl::BarQuery& query) {
+    auto answer = BlockingSession::bars(query);
+    if (has("unfinished") && answer && all_ != nullptr) {
+      auto& rows = answer.value().bars_;
+      for (const auto& series : *all_) {
+        for (const auto& bar : series.bars_) {
+          if (
+            series.instrument_ == query.instrument_ && bar.timestamp_ <= market_->now() &&
+            (rows.empty() || rows.back().timestamp_ < bar.timestamp_)
+          ) {
+            rows.push_back(bar);
+          }
+        }
+      }
+      rows.erase(rows.begin(), rows.end() - std::min<std::ptrdiff_t>(rows.size(), query.count_));
+    }
+    return answer;
+  }
+
   std::string fault;
 
 private:
@@ -65,6 +91,8 @@ private:
     return fault.find(word) != std::string::npos;
   }
 
+  atl::mock::Market* market_;
+  const std::vector<atl::BarSeries>* all_;
   atl::InstrumentId first_, last_;
   int lists_{0};
 };
@@ -73,7 +101,7 @@ private:
 struct Rehearsal {
   explicit Rehearsal(
     const std::vector<Series>& data, const std::optional<std::string>& cash = {},
-    const std::optional<std::string>& exposure = {}
+    const std::optional<std::string>& exposure = {}, std::size_t start = 1
   ) {
     std::vector<atl::BarSeries> bars;
     std::vector<atl::Instrument> instruments;
@@ -113,16 +141,18 @@ struct Rehearsal {
       atl::live::session_window(atl::BrokerMarket{atl::Country::KR, atl::Venue::COMBINED, atl::Venue::KRX, "KRW"});
     atl::mock::MarketSettings settings;
     settings.cash_ = atl::Money{atl::Decimal64(1'000'000, 0), market::currency()};
-    settings.start_ = data.front().ends[1];
+    settings.start_ = data.front().ends[start];
     settings.session_ = run.window_;
     last_bar = data.front().ends.back();
     last = instruments.back().id_;
+    all = bars;
     mock = std::make_unique<atl::mock::Market>(std::move(bars), settings, std::move(instruments));
   }
 
   atl::live::RunSettings run;
   TimePoint last_bar;
   atl::InstrumentId last;
+  std::vector<atl::BarSeries> all;
   std::unique_ptr<atl::mock::Market> mock;
 };
 
@@ -138,12 +168,27 @@ nb::list rehearse(
     const auto clock_of = [&](Failure& failure) {
       return TradeClock(*market.mock, market.last_bar, failure);
     };
+    atl::live::StartBudget budget;
     out.append(to_dict(run_steps(
       strategy, session, session, journal, "mock:rehearsal", market.run, 1, {unique_references, std::chrono::hours(-4)},
-      "0.05", clock_of
+      "0.05", clock_of, budget
     )));
   }
   return out;
+}
+
+/** Runs `strategy` from the end of bar `warmup + 2`, so that more bars have ended than it warms up on; "unfinished". */
+nb::dict first_decision(nb::handle strategy, const std::vector<Series>& data, int warmup, const std::string& journal) {
+  Rehearsal market(data, {}, {}, static_cast<std::size_t>(warmup) + 2);
+  Faulty session(*market.mock, "unfinished", market.run.universe_.front(), market.last, &market.all);
+  const auto clock_of = [&](Failure& failure) {
+    return TradeClock(*market.mock, market.last_bar, failure);
+  };
+  atl::live::StartBudget budget;
+  return to_dict(run_steps(
+    strategy, session, session, journal, "mock:rehearsal", market.run, warmup, {false, std::chrono::hours(-4)}, {},
+    clock_of, budget
+  ));
 }
 
 /** The gate's holds, each step true when it went as it should. */
@@ -198,4 +243,5 @@ std::vector<bool> gate_steps(const std::vector<Series>& data) {
 NB_MODULE(rehearsal, m) {
   m.def("rehearse", &pyatl::rehearse);
   m.def("gate_steps", &pyatl::gate_steps);
+  m.def("first_decision", &pyatl::first_decision);
 }

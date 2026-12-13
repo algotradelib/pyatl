@@ -19,11 +19,11 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -97,7 +97,9 @@ template <class Client>
 Login<Client> read_login(std::string document, const std::string& env, std::string origin) {
   Login<Client> login{{}, std::move(document), std::move(origin)};
   try {
-    login.config.from_json_text(login.document, login.origin);
+    login.config = atl::krx::login_config<typename atl::BrokerTraits<Client>::Config>(
+      login.document, login.origin, env == trading_env<Client>()
+    );
     if (atl::is_demo_login(login.config) != (env == "demo")) {
       throw std::invalid_argument("the login " + login.origin + " is not for env '" + env + "'");
     }
@@ -107,8 +109,6 @@ Login<Client> read_login(std::string document, const std::string& env, std::stri
   } catch (const std::exception& error) {
     throw std::invalid_argument(error.what());
   }
-  atl::krx::use_krx_tape(login.config);
-  atl::krx::assume_whole_holdings(login.config);
   return login;
 }
 
@@ -173,10 +173,12 @@ Login<Client> find_login(const std::string& broker, const std::string& env) {
 
 /** @brief The stores cmdatl shares tokens and calendars through, so one key has one token on the computer. */
 inline atl::network::ClientStores client_stores() {
-  return {
-    std::make_shared<atl::network::FileTokenStore>(private_folder("XDG_CACHE_HOME", ".cache", "cmdatl/tokens")),
-    std::make_shared<atl::network::FileCalendarCache>(private_folder("XDG_CACHE_HOME", ".cache", "cmdatl/calendars"))
-  };
+  const auto tokens = atl::network::cache_folder("cmdatl/tokens");
+  const auto calendars = atl::network::cache_folder("cmdatl/calendars");
+  if (!tokens || !calendars) {
+    throw std::runtime_error("set HOME or XDG_CACHE_HOME to an absolute path");
+  }
+  return atl::network::file_stores(*tokens, *calendars);
 }
 
 /** @brief A client paced at one request a second; sends nothing. */
@@ -184,10 +186,8 @@ template <class Client>
 std::shared_ptr<Client> connect(
   boost::asio::ssl::context& tls, const Login<Client>& login, const atl::network::ClientStores& stores
 ) {
-  atl::network::HttpClientOptions paced;
-  paced.rate_limit_ = atl::network::RateLimitBudget{1, 1, 0};
   try {
-    return atl::network::make_client<Client>(tls, login.config, paced, stores);
+    return atl::network::paced_client<Client>(tls, login.config, stores);
   } catch (const std::exception& error) {
     throw std::invalid_argument(std::string(error.what()) + " (login " + login.origin + ")");
   }
@@ -210,29 +210,15 @@ std::string scope_of(
 }
 
 /** @brief Real time, in waits short enough to see Ctrl-C. */
-class BrokerClock {
-public:
-  explicit BrokerClock(Failure& failure) : failure_(&failure) {}
-
-  TimePoint now() const noexcept {
-    return std::chrono::system_clock::now();
-  }
-
-  std::chrono::steady_clock::time_point monotonic_now() const noexcept {
-    return std::chrono::steady_clock::now();
-  }
-
-  void wait_for(std::chrono::nanoseconds duration) {
-    const auto until = monotonic_now() + duration;
-    for (auto left = duration; left > left.zero(); left = until - monotonic_now()) {
-      failure_->check_signals();
-      std::this_thread::sleep_for(std::min<std::chrono::nanoseconds>(left, INTERRUPT_EVERY));
-    }
-  }
-
-private:
-  Failure* failure_;
-};
+inline auto broker_clock(Failure& failure) {
+  return atl::runner::SlicedClock(
+    std::function<bool()>([&failure] {
+      failure.check_signals();
+      return false;
+    }),
+    INTERRUPT_EVERY
+  );
+}
 
 /** @brief Trades at `Client`'s broker until a stop. **This places orders.** Call it with the GIL held. */
 template <class Client>
@@ -245,22 +231,20 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   constexpr auto market = *Setup::market;
   const auto env = env_of<Client>(asked.broker, asked.env, false);
 
-  atl::live::RunSettings run;
+  auto run = atl::live::broker_settings<Client>(asked.symbols);
   run.interval_ = parse_interval(asked.interval);
-  if (!atl::bar_interval_length(run.interval_) || !atl::BrokerCaps<Client>::supports_interval(run.interval_)) {
+  if (!atl::BrokerCaps<Client>::supports_interval(run.interval_)) {
     throw std::invalid_argument("interval '" + asked.interval + "' is not available at " + asked.broker);
   }
-  for (const auto& symbol : asked.symbols) {
-    run.universe_.push_back(atl::InstrumentId{market.country_, market.venue_, symbol});
-  }
-  run.country_ = market.country_;
-  run.currency_ = atl::Currency(std::string(market.currency_));
-  run.window_ = atl::live::session_window(market);
-  run.default_route_ = Setup::requires_order_venue ? market.order_venue_ : atl::Venue::UNSPECIFIED;
   run.limits_ = limits_of(asked, atl::BrokerCaps<Client>::has_buying_power, run.currency_);
-  run.schedule_.tick_ = std::chrono::seconds(1);
-  run.schedule_.bars_ = run.schedule_.holdings_ = run.schedule_.working_orders_ = run.schedule_.buying_power_ =
-    std::chrono::seconds(10);
+  // cmdatl's cadences and closing.
+  run.schedule_.tick_ = std::chrono::seconds(10);
+  run.schedule_.holdings_ = run.schedule_.working_orders_ = run.schedule_.buying_power_ = std::chrono::seconds(10);
+  run.schedule_.bars_ = atl::bar_interval_length(run.interval_) ? std::chrono::seconds(10) : std::chrono::seconds(60);
+  run.schedule_.data_ = std::chrono::seconds(60);
+  run.closing_wait_ = std::chrono::seconds(30);
+  run.final_rounds_ = 20;
+  run.final_step_ = std::chrono::seconds(3);
   if (atl::live::ProvesTradingDay<typename Sessions::MarketSession>::value) {
     run.schedule_.calendar_ = std::chrono::minutes(1);
   }
@@ -276,9 +260,15 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   const auto tls = atl::network::verified_tls();
   const auto stores = client_stores();
   Sessions sessions(connect(*tls, login, stores), reader ? connect(*tls, *reader, stores) : nullptr);
-  const auto account = read_at_start("the account", [&] {
-    return atl::resolve_account(*sessions.client(), account_of(login));
-  });
+  atl::live::StartBudget budget;
+  budget.token_minute_code_ = Setup::token_minute_code;
+  const auto account = read_at_start(
+    "the account",
+    [&] {
+      return atl::resolve_account(*sessions.client(), account_of(login));
+    },
+    budget
+  );
   sessions.bind(account.selector_, run.universe_);
   PySys_FormatStderr(
     "pyatl: trading at %s (%s), login %s, journal %s\n", asked.broker.c_str(), env.c_str(), login.origin.c_str(),
@@ -287,9 +277,7 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   return run_steps(
     strategy, sessions.trading(), sessions.market(), asked.journal,
     scope_of(asked.broker, env, login, account.display_number_), run, asked.warmup,
-    RunFacts{Setup::unique_order_references, market.utc_offset_}, asked.amount("limit_offset"), [](Failure& failure) {
-      return BrokerClock(failure);
-    }
+    RunFacts{Setup::unique_order_references, market.utc_offset_}, asked.amount("limit_offset"), broker_clock, budget
   );
 }
 

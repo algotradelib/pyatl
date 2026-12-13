@@ -5,24 +5,22 @@
 
 #include <algotradelib/broker>
 #include <algotradelib/live>
+#include <algotradelib/network>
+#include <algotradelib/runner>
 
 #include <nanobind/nanobind.h>
 
-#include <fcntl.h>
 #include <pwd.h>
-#include <sys/file.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
-#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
-#include <cstdlib>
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <ratio>
@@ -93,38 +91,6 @@ inline atl::strategy::RiskLimits limits_of(const BrokerRun& asked, bool states_b
   return limits;
 }
 
-/** @brief `folder`, its missing parts made for this user alone. @throws std::runtime_error unless it is theirs alone. */
-inline std::string private_folder(const std::filesystem::path& folder) {
-  std::filesystem::path made;
-  for (const auto& part : folder.lexically_normal()) {
-    made /= part;
-    if (::mkdir(made.c_str(), 0700) != 0 && errno != EEXIST) {
-      throw std::runtime_error("the folder " + made.string() + " could not be made");
-    }
-  }
-  struct stat found{};
-  if (
-    ::lstat(made.c_str(), &found) != 0 || !S_ISDIR(found.st_mode) || found.st_uid != ::geteuid() ||
-    (found.st_mode & 077) != 0
-  ) {
-    throw std::runtime_error("the folder " + made.string() + " is not a folder of yours alone");
-  }
-  return made.string();
-}
-
-/** @brief `$variable/name`, or `$HOME/otherwise/name` without it, as cmdatl names its folders. */
-inline std::string private_folder(const char* variable, const char* otherwise, const char* name) {
-  const char* base = std::getenv(variable);
-  const char* home = std::getenv("HOME");
-  if (base != nullptr && *base == '/') {
-    return private_folder(std::filesystem::path(base) / name);
-  }
-  if (home == nullptr || *home != '/') {
-    throw std::runtime_error(std::string("set HOME or ") + variable + " to an absolute path");
-  }
-  return private_folder(std::filesystem::path(home) / otherwise / name);
-}
-
 /** @brief The runs' lock folder, in the home the account database names for this user; not made here. */
 inline std::filesystem::path lock_folder() {
   passwd entry{};
@@ -142,31 +108,28 @@ inline std::filesystem::path lock_folder() {
 /** @brief Held by one run at a time; the file stays. @throws std::runtime_error at once if another run holds it. */
 class RunLock {
 public:
-  RunLock(const std::filesystem::path& folder, const std::string& name) {
-    const auto path = private_folder(folder) + "/" + name + ".lock";
-    file_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
-    if (file_ < 0 || ::flock(file_, LOCK_EX | LOCK_NB) != 0) {
-      const int why = errno;
-      if (file_ >= 0) {
-        ::close(file_);
-      }
+  RunLock(const std::filesystem::path& folder, const std::string& name)
+  : lock_((folder.lexically_normal() / (name + ".lock")).string()) {
+    if (const int error = atl::network::make_private_folders(folder)) {
+      throw std::runtime_error("the folder " + folder.string() + " could not be made: " + std::strerror(error));
+    }
+    const auto never = [] {
+      return false;
+    };
+    const auto taken = lock_.acquire(std::chrono::milliseconds(0), std::chrono::milliseconds(1), never, never);
+    if (taken == Lock::Outcome::BUSY) {
+      throw std::runtime_error("another pyatl run trades at " + name);
+    }
+    if (taken != Lock::Outcome::HELD) {
       throw std::runtime_error(
-        why == EWOULDBLOCK ?
-          "another pyatl run trades at " + name :
-          "the lock " + path + " could not be taken: " + std::strerror(why)
+        "the lock " + lock_.path() + " could not be taken: " + std::strerror(lock_.error_number())
       );
     }
   }
 
-  RunLock(const RunLock&) = delete;
-  RunLock& operator=(const RunLock&) = delete;
-
-  ~RunLock() {
-    ::close(file_);
-  }
-
 private:
-  int file_;
+  using Lock = atl::runner::FileLock<>;
+  Lock lock_;
 };
 
 /**
@@ -351,27 +314,55 @@ private:
   bool closed_{false};
 };
 
-/** @brief One read before the run, where Ctrl-C or a failure ends the start; takes the GIL itself. */
+/** @brief How a read before the run is tried again: cmdatl's `START_RETRIES`. */
+inline constexpr atl::live::StartRetries START_RETRIES{
+  2, std::chrono::seconds(2), std::chrono::seconds(61), std::chrono::seconds(61)
+};
+
+/** @brief Raises what Python's signal handlers raise; takes the GIL itself. */
+inline void raise_signals() {
+  nb::gil_scoped_acquire gil;
+  if (PyErr_CheckSignals() != 0) {
+    throw nb::python_error();
+  }
+}
+
+/** @brief Real time for the reads before the run, where Ctrl-C raises. */
+inline auto start_clock() {
+  return atl::runner::SlicedClock(
+    std::function<bool()>([] {
+      raise_signals();
+      return false;
+    }),
+    INTERRUPT_EVERY
+  );
+}
+
+/** @brief A read before the run, tried again within `START_RETRIES`; Ctrl-C or a failure ends the start. */
 template <class Ask>
-auto read_at_start(const std::string& what, Ask ask) {
-  const auto check_signals = [] {
-    nb::gil_scoped_acquire gil;
-    if (PyErr_CheckSignals() != 0) {
-      throw nb::python_error();
-    }
+auto read_at_start(const std::string& what, Ask ask, atl::live::StartBudget& budget) {
+  auto clock = start_clock();
+  const auto note = [&what](const atl::live::StartWait& wait) {
+    const auto why = wait.kind_ == atl::live::StartRead::TOKEN ? "the broker's one access token a minute" : "its rate";
+    PySys_FormatStderr(
+      "pyatl: %s was refused for %s; reading again in %lld s\n", what.c_str(), why,
+      static_cast<long long>(wait.wait_.count())
+    );
   };
-  check_signals();
-  auto answer = ask();
-  check_signals(); // first, so that a failed read does not hide Ctrl-C
-  if (!answer) {
-    const auto& error = answer.error();
+  auto answer = atl::live::read_at_start(ask, clock, note, budget, START_RETRIES, [] {
+    raise_signals();
+    return false;
+  });
+  raise_signals(); // so that a failed read does not hide Ctrl-C
+  if (!answer.answer_) {
+    const auto& error = answer.answer_.error();
     const auto text = what + " could not be read: " + error.message_;
     if (error.category_ == atl::ErrorCategory::INVALID_ARGUMENT && !error.reached_broker_) {
       throw std::invalid_argument(text);
     }
     throw std::runtime_error(text);
   }
-  return std::move(answer.value());
+  return std::move(answer.answer_.value());
 }
 
 /**
@@ -383,18 +374,20 @@ auto read_at_start(const std::string& what, Ask ask) {
  * @param settings Its `bar_count_` and `opening_` are set here.
  * @param warmup How many finished bars the strategy sees before the first it may trade on.
  * @param clock_of Called with the run's `Failure&`, returns its clock.
+ * @param budget The trading session's start waits already used.
  * @return The result, which lists the others' orders left on the run's symbols.
  */
 template <class Session, class Market, class ClockOf>
 TradeResult run_steps(
   nb::handle strategy, Session& session, Market& market, const std::string& journal_path, const std::string& scope,
   atl::live::RunSettings settings, int warmup, RunFacts facts, const std::optional<std::string>& limit_offset,
-  ClockOf clock_of
+  ClockOf clock_of, atl::live::StartBudget& budget
 ) {
   if (warmup < 0) {
     throw std::invalid_argument("warmup is 0 or more");
   }
-  settings.bar_count_ = warmup + 2; // one row may be unfinished, and one may be the first to trade
+  // The newest row a broker lists is the bar in progress, which is withheld: one more than the warm-up, two at least.
+  settings.bar_count_ = std::max(warmup, 1) + 1;
   TargetPricing pricing(limit_offset);
   std::unordered_map<std::string, atl::InstrumentId> ids;
   for (const auto& id : settings.universe_) {
@@ -410,13 +403,9 @@ TradeResult run_steps(
   if (!journal.open()) {
     throw std::invalid_argument(journal.rejection());
   }
-  // Read under the journal's lock: a run it opened goes on with its own balance (`RunLedger::fold`'s test).
-  const auto& entries = journal.replay().entries_;
+  // Read under the journal's lock: a run it opened goes on with its own balance.
   if (settings.limits_.run_budget_) {
-    settings.opening_.emplace().resume_ = std::any_of(entries.begin(), entries.end(), [](const auto& entry) {
-      return entry.action_ == atl::runner::JournalAction::LEDGER && entry.run_ &&
-        entry.run_->kind_ == atl::runner::RunRecordKind::OPEN;
-    });
+    settings.opening_.emplace().resume_ = atl::runner::latest_run_opening(journal.replay()).has_value();
   }
   Gate<Session, decltype(clock)> gate(session, facts, clock, stop);
   const auto on_symbols = [&] {
@@ -432,9 +421,13 @@ TradeResult run_steps(
     }
     return found;
   };
-  (void)read_at_start("the broker's orders", [&] {
-    return gate.working_orders();
-  });
+  (void)read_at_start(
+    "the broker's orders",
+    [&] {
+      return gate.working_orders();
+    },
+    budget
+  );
   for (const auto& order : on_symbols()) {
     throw std::runtime_error(
       "an order rests on " + order.symbol + " (order id " + order.order_id + "): cancel it, then start again"

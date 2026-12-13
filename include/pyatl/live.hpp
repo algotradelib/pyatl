@@ -125,21 +125,15 @@ public:
     if (!offset) {
       return;
     }
-    const auto value = atl::Decimal64::parse(*offset);
-    const atl::Decimal64 one(1, 0);
-    const auto buy = atl::decimal_add(one, value);
-    const auto sell = atl::decimal_subtract(one, value);
-    if (
-      atl::decimal_less(value, atl::Decimal64(0, 0)) || !atl::decimal_less(value, atl::Decimal64(3, 1)) || !buy || !sell
-    ) {
+    pricing_ = atl::strategy::OffsetPricing::of(atl::Decimal64::parse(*offset));
+    if (!pricing_) {
       throw std::invalid_argument("limit_offset is at least 0 and below 0.3");
     }
-    factors_.emplace(*buy, *sell);
   }
 
   /** Keeps a completed bar's close as its symbol's basis. */
   void saw(const atl::strategy::BarEvent& event) {
-    if (factors_) {
+    if (pricing_) {
       closes_[event.instrument_.symbol_] = event.bar_.close_;
     }
   }
@@ -147,20 +141,19 @@ public:
   /** Sets a target's limit, but not where it equals the position. @return False after counting a refusal. */
   template <class Ctx>
   bool price(Ctx& ctx, atl::strategy::TargetPosition& target) {
-    if (!factors_) {
+    if (!pricing_) {
       return true;
     }
     const auto net = ctx.portfolio().net_quantity_of(target.instrument_);
-    const bool buy = net && atl::decimal_less(*net, target.target_quantity_);
-    if (net && !buy && !atl::decimal_less(target.target_quantity_, *net)) {
+    const auto side = net ? atl::strategy::OffsetPricing::side_of(*net, target.target_quantity_) : std::nullopt;
+    if (net && !side) {
       return true;
     }
     const auto close = closes_.find(target.instrument_.symbol_);
-    const auto* instrument = ctx.find_instrument(target.instrument_);
-    if (net && close != closes_.end() && instrument != nullptr && instrument->price_rule_.grid_known()) {
-      const auto side = buy ? atl::OrderSide::BUY : atl::OrderSide::SELL;
-      const auto wanted = atl::decimal_multiply(close->second, buy ? factors_->first : factors_->second);
-      target.limit_ = wanted ? atl::strategy::Price::rounded(*wanted, instrument->price_rule_, side) : std::nullopt;
+    if (side && close != closes_.end()) {
+      const auto* instrument = ctx.find_instrument(target.instrument_);
+      atl::strategy::PricingRefusal refusal{};
+      target.limit_ = pricing_->limit(*side, close->second, instrument ? &instrument->price_rule_ : nullptr, refusal);
     }
     if (target.limit_ && target.limit_->value().coefficient() > 0) {
       return true;
@@ -174,7 +167,7 @@ public:
   }
 
 private:
-  std::optional<std::pair<atl::Decimal64, atl::Decimal64>> factors_; // 1 + offset, 1 - offset
+  std::optional<atl::strategy::OffsetPricing> pricing_;
   std::unordered_map<std::string, atl::Decimal64> closes_;
   std::size_t refused_{0};
 };
@@ -355,6 +348,8 @@ inline std::string ending_text(const atl::live::RunResult& result) {
       case End::OWED_ORDER:
       case End::OWED_AT_END:
         return "an order is not accounted for";
+      case End::NOT_STARTED:
+        return "not started";
       default:
         return "the run did not finish";
     }
@@ -420,6 +415,29 @@ inline TradeResult trade_result_of(const atl::mock::Market& market, std::string 
   return out;
 }
 
+/** A run's hooks: the cancels refused as another's at the stop, and the run's cash as last booked. */
+template <class Others>
+struct RunHooks : atl::live::RunHooks {
+  Others& refused_as_others;
+  std::optional<double>& cash;
+
+  bool ready() {
+    return true;
+  }
+
+  template <class Runner>
+  std::size_t others(Runner& runner) {
+    return refused_as_others(runner);
+  }
+
+  template <class Runner>
+  void ended(Runner& runner, const atl::live::RunResult&) {
+    if (const auto booked = runner.run_cash()) {
+      cash = to_double(booked->amount_);
+    }
+  }
+};
+
 /** How `trade_live` ended. */
 struct LiveEnd {
   std::string ending;
@@ -428,7 +446,7 @@ struct LiveEnd {
 };
 
 /**
- * Takes `live::trade`'s steps with the GIL released: a stop withdraws the run's orders, and the run confirms them.
+ * Runs `live::trade` with the GIL released: a stop withdraws the run's orders, and the run confirms them.
  * @param others Called with the runner at the stop: how many cancels were refused as another's.
  * @param left Text for an unclean ending's message: what the run left.
  * @throws What the strategy raised, or for an unclean ending.
@@ -444,43 +462,8 @@ LiveEnd trade_live(
   {
     nb::gil_scoped_release released;
     const auto steps = [&](auto adapter) {
-      atl::live::LiveRun<decltype(adapter), Session, Market, atl::runner::FileJournal, Clock> live(
-        session, market, journal, std::move(adapter), run, clock
-      );
-      auto& runner = live.bound_runner();
-      const auto taken = [&] {
-        if (const auto cash = runner.run_cash()) {
-          out.cash = to_double(cash->amount_);
-        }
-        return live.take_result();
-      };
-      if (!live.recover()) {
-        return taken();
-      }
-      for (const auto& id : run.universe_) {
-        auto reference = market.instrument(id);
-        if (!reference) {
-          atl::live::RunResult unread;
-          unread.end_ = atl::live::RunEnd::REFERENCE_UNREADABLE;
-          unread.detail_ = "reference data for " + id.symbol_ + ": " + reference.error().message_;
-          return unread;
-        }
-        if (!live.set_reference(id, std::move(reference.value()))) {
-          return taken();
-        }
-      }
-      auto source = live.source();
-      auto loop = live.loop(source);
-      live.run(loop, stop);
-      const auto refused_as_others = [&] {
-        return others(runner);
-      };
-      if (live.ending(refused_as_others)) {
-        live.close();
-        live.confirm(source, nothing_rests);
-        live.final_ending(nothing_rests);
-      }
-      return taken();
+      RunHooks<Others> hooks{{}, others, out.cash};
+      return atl::live::trade(session, market, journal, std::move(adapter), run, stop, clock, nothing_rests, hooks);
     };
     try {
       const auto result = handlers.takes_bar() ?
