@@ -32,7 +32,7 @@ result = pyatl.trade(Hold(), ["005930"], broker="kis", interval="1m", journal="k
 print(result.ending, result.open_orders)
 ```
 
-A run at a broker needs an intraday `interval`, such as "1m".
+`interval` is one the broker gives bars for, such as "1m" or "1d".
 `env` is "demo" where the broker has one.
 A broker without a demo trades real money, and only with `env="real"` written out.
 `limit_offset` sends each target as a limit that far from the last close; without it a target is a market order.
@@ -52,6 +52,7 @@ A broker without a demo trades real money, and only with `env="real"` written ou
   Give the same file again after a stop or a crash, and settle what it still waits for before changing the key.
 - `target(symbol, 0)` sells the whole holding, fractions included.
 - `max_order_value` values a market order at the last price; it may fill above it.
+- A read at the start refused for the broker's rate is tried twice more, as cmdatl does.
 - Access tokens and market calendars are kept where cmdatl keeps them (`$XDG_CACHE_HOME/cmdatl`, else `~/.cache/cmdatl`), so pyatl and cmdatl share one token per key.
 
 ## Brokers
@@ -59,7 +60,7 @@ A broker without a demo trades real money, and only with `env="real"` written ou
 ### KIS (`kis`)
 
 - The demo reads market data with a real login: store both, `pyatl.login("kis")` and `pyatl.login("kis", env="real")`.
-- KIS gives one access token a minute: a start right after another may be refused; start again a minute later.
+- KIS gives one access token a minute: a start right after another waits that minute once.
 
 ### Kiwoom (`kiwoom`)
 
