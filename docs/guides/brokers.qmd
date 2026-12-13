@@ -47,7 +47,7 @@ A broker without a demo trades real money, and only with `env="real"` written ou
 - Another's order is never cancelled.
   It holds its symbol: nothing is placed there while the broker lists it, and so does an order whose cancel was refused or failed.
 - The run sees only the orders the broker lists, so its symbols are its alone meanwhile: no order on them by hand, in an app or by cmdatl.
-- One pyatl run trades at a broker and environment on a computer at a time, whatever the journal.
+- One pyatl run of a user trades at a broker and environment on a computer at a time, whatever the journal.
 - A journal belongs to one broker, environment, key and account.
   Give the same file again after a stop or a crash, and settle what it still waits for before changing the key.
 - `target(symbol, 0)` sells the whole holding, fractions included.

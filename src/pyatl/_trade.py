@@ -152,7 +152,7 @@ def trade(
       cancelled on; one it may no longer cancel makes the stop raise. Another's order is never cancelled: it, and an
       order whose cancel was refused or failed, keeps the run from placing on that symbol while the broker lists it.
     - The run sees only listed orders, so its symbols are its alone: no order by hand, by cmdatl or in an app on them
-      meanwhile. One pyatl run trades at a broker and environment on a computer at a time.
+      meanwhile. One pyatl run of a user trades at a broker and environment on a computer at a time.
     - With `cash=`, an order shown "accepted" may still need booking on the same journal, even when no order is open.
     - Not available on Windows.
     """
