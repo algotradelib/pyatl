@@ -32,19 +32,20 @@ result = pyatl.trade(Hold(), ["005930"], broker="kis", interval="1m", journal="k
 print(result.ending, result.open_orders)
 ```
 
+A run at a broker needs an intraday `interval`, such as "1m".
 `env` is "demo" where the broker has one.
 A broker without a demo trades real money, and only with `env="real"` written out.
 `limit_offset` sends each target as a limit that far from the last close; without it a target is a market order.
-`fills`, `orders`, `cash` and `positions` are None at a broker; `open_orders` lists the others' orders left on the symbols.
+`fills`, `orders` and `positions` are None at a broker, and so is `cash` but in a run with `cash=`; `open_orders` lists the others' orders left on the symbols.
 
 ## What every run does
 
 - Any order resting on the run's symbols refuses the start, one of an earlier run too: cancel it by hand.
 - The run may cancel only the orders the broker acknowledged to it.
-  Where the broker never gives an order's number to another (Alpaca, Upbit), that is for the run's life; elsewhere for the market day on which it was sent.
+  Where the broker never gives an order's number to another (Alpaca, Upbit), that is for the run's life; elsewhere only on the market day on which it was both sent and acknowledged.
   An order of the run's from an earlier market day is no longer its own: Ctrl-C does not cancel it and raises, naming it.
 - Another's order is never cancelled.
-  It holds its symbol: nothing is placed there until the broker no longer lists it, and so does a cancel that failed.
+  It holds its symbol: nothing is placed there while the broker lists it, and so does an order whose cancel was refused or failed.
 - The run sees only the orders the broker lists, so its symbols are its alone meanwhile: no order on them by hand, in an app or by cmdatl.
 - One pyatl run trades at a broker and environment on a computer at a time, whatever the journal.
 - A journal belongs to one broker, environment, key and account.
@@ -75,7 +76,9 @@ A broker without a demo trades real money, and only with `env="real"` written ou
 
 - Demo (paper trading) only.
 - Alpaca states no buying power: `cash=` is required, what a new run may spend, with its fees from `commission`, `min_commission` and `sell_tax`.
-  A journal that holds a run goes on with that run's own balance.
+  A journal that holds a run goes on with that run's own balance; `result.cash` is its cash as last booked.
+  An order shown "accepted" may still need booking on the same journal, even when no order is open.
+- `ctx.cash()` is None on every bar, since Alpaca states no buying power.
 - Every buy needs a limit: give `limit_offset`, or `limit=` to `buy`.
 - Positions are the account's; the run sells only what it bought.
 
