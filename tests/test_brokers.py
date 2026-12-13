@@ -1,0 +1,274 @@
+"""The run at a broker, rehearsed on the mock broker, and the logins, the lock and the journal's scope, offline."""
+
+import getpass
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import traceback
+from pathlib import Path
+from types import SimpleNamespace
+
+import nanobind
+import numpy as np
+import pytest
+
+import pyatl
+from pyatl._backtest import _series
+
+try:
+    from pyatl import _brokers
+except ImportError:
+    _brokers = None
+pytestmark = pytest.mark.skipif(_brokers is None, reason="this build or system has no _brokers")
+
+A, B = "005930", "000660"
+KIS_REAL = {"app_key": "planted-key", "app_secret": "planted-secret", "demo": False}
+KIS_DEMO = KIS_REAL | {"demo": True, "account_number": "12345678"}
+
+
+@pytest.fixture(autouse=True)
+def stored(monkeypatch, tmp_path):
+    """The key store's logins by name, in memory in place of the user's own; an exception there is raised."""
+    logins = {}
+
+    def get_password(service, name):
+        if isinstance(logins.get(name), Exception):
+            raise logins[name]
+        return json.dumps(logins[name]) if name in logins else None
+
+    def set_password(service, name, text):
+        logins[name] = json.loads(text)
+
+    errors = SimpleNamespace(NoKeyringError=type("NoKeyringError", (RuntimeError,), {}))
+    monkeypatch.setitem(sys.modules, "keyring", SimpleNamespace(get_password=get_password, set_password=set_password))
+    monkeypatch.setitem(sys.modules, "keyring.errors", errors)
+    for variable in ("XDG_CACHE_HOME", "XDG_STATE_HOME"):
+        monkeypatch.setenv(variable, str(tmp_path / variable))
+    for variable in os.environ:  # a login from the environment would reach the broker
+        if variable.split("_")[0].lower() in _brokers.names():
+            monkeypatch.delenv(variable)
+    return logins
+
+
+def shown(error):
+    """All that a traceback or a debugger shows of an exception, but this file's own values."""
+    text = "".join(traceback.format_exception(error))
+    while error is not None:
+        frames = traceback.walk_tb(error.__traceback__)
+        text += repr(error) + "".join(repr(f.f_locals) for f, _ in frames if __file__ != f.f_code.co_filename)
+        error = error.__cause__ or error.__context__
+    return text
+
+
+def start(broker, journal, **arguments):
+    """Starts a run; with a folder for a journal it is refused after the logins and the lock, before anything is sent."""
+    pyatl.trade(Plan({}), [A], broker=broker, interval="1m", journal=journal, **arguments)
+
+
+class Plan:
+    """Calls `steps[hour](ctx)` on A's bar of that hour."""
+
+    def __init__(self, steps):
+        self.steps = steps
+
+    def on_bar(self, ctx, bar):
+        if bar.symbol == A:
+            self.steps.get(int(bar.close) - 100, lambda ctx: None)(ctx)
+
+
+def rest(ctx):
+    ctx.buy(A, 1, limit=90)
+
+
+def stop(ctx):
+    raise KeyboardInterrupt
+
+
+@pytest.fixture(scope="module")
+def rehearse(tmp_path_factory):
+    """Runs (strategy, journal[, fault]) in turn on hourly bars; step 2 is the first that trades, step 3 a new day."""
+    if shutil.which("cmake") is None:
+        pytest.skip("needs CMake")
+    build = tmp_path_factory.mktemp("rehearsal")
+    command = ["cmake", "-S", Path(__file__).parent / "rehearsal", "-B", build, "-DCMAKE_BUILD_TYPE=Release"]
+    command += [f"-DPython_EXECUTABLE={sys.executable}", f"-Dnanobind_DIR={nanobind.cmake_dir()}"]
+    configured = subprocess.run(command, capture_output=True, text=True, check=False)
+    if "no installed algotradelib" in configured.stderr:
+        pytest.skip("no installed algotradelib")
+    assert configured.returncode == 0, configured.stderr
+    subprocess.run(["cmake", "--build", build, "--config", "Release", "--parallel", "2"], check=True)
+    (module,) = (path for path in build.rglob("rehearsal*") if path.suffix in (".so", ".pyd"))
+    spec = importlib.util.spec_from_file_location("rehearsal", module)
+    rehearsal = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(rehearsal)
+
+    close = 100.0 + np.arange(9)
+    bars = {"time": np.datetime64("2024-01-02T00", "ns") + np.arange(9) * np.timedelta64(1, "h")}
+    bars |= {"open": close, "high": close, "low": close, "close": close, "volume": close}
+    series = [_series(symbol, bars, "1h", "open", 4) for symbol in (A, B)]
+
+    def run(*runs, unique=False, cash=None):
+        return rehearsal.rehearse(
+            [(plan, str(path), *(fault or [""])) for plan, path, *fault in runs], series, unique, cash
+        )
+
+    return run
+
+
+def sent(journal):
+    """The journal's (symbol, action, outcome) for each answer."""
+    lines = [json.loads(line) for line in Path(journal).read_text().splitlines()[1:]]
+    return [(e["symbol"], e["action"], e["outcome"]) for e in lines if e["outcome"] in ("accepted", "rejected")]
+
+
+def test_the_run_cancels_its_own_order_and_leaves_it_at_ctrl_c(rehearse, tmp_path):
+    journal, later = tmp_path / "run.jsonl", []
+    (result,) = rehearse((Plan({3: rest, 5: lambda ctx: ctx.target(A, 0), 6: rest, 7: stop, 8: later.append}), journal))
+    assert (result["ending"], result["orders"]["status"], later) == ("stopped", ["accepted"] * 2, [])
+    assert sent(journal) == [(A, "place", "accepted"), (A, "cancel", "accepted"), (A, "place", "accepted")]
+    assert [(row["symbol"], row["limit"], row["own"]) for row in result["open_orders"]] == [(A, 90, True)]
+
+
+def test_an_order_resting_at_the_start_refuses_it(rehearse, tmp_path):
+    with pytest.raises(RuntimeError, match=f"an order rests on {A} .*cancel it, then start again"):
+        rehearse((Plan({2: rest, 3: stop}), tmp_path / "run.jsonl"), (Plan({}), tmp_path / "run.jsonl"))
+
+
+def test_another_order_on_a_symbol_holds_it(rehearse, tmp_path):
+    def both(ctx):
+        ctx.target(A, 1)
+        ctx.target(B, 1)
+
+    (result,) = rehearse((Plan({5: both, 7: stop}), tmp_path / "run.jsonl", "hand order"))
+    assert [(row["symbol"], row["own"]) for row in result["open_orders"]] == [(A, False)]
+    assert set(sent(tmp_path / "run.jsonl")) == {
+        (A, "cancel", "rejected"),
+        (A, "place", "rejected"),
+        (B, "place", "accepted"),
+    }
+
+
+def test_a_cancel_the_broker_refuses_leaves_the_order_and_the_run(rehearse, tmp_path):
+    journal = tmp_path / "run.jsonl"
+    (result,) = rehearse((Plan({3: rest, 5: lambda ctx: ctx.target(A, 0), 7: stop}), journal, "refused cancel"))
+    assert sent(journal) == [(A, "place", "accepted"), (A, "cancel", "rejected")]
+    assert (result["ending"], [row["own"] for row in result["open_orders"]]) == ("stopped", [True])
+
+
+@pytest.mark.parametrize("unique", [True, False])
+def test_an_order_outlives_its_day_only_where_its_reference_is_unique(rehearse, tmp_path, unique):
+    journal = tmp_path / "run.jsonl"
+    (result,) = rehearse((Plan({2: rest, 4: lambda ctx: ctx.target(A, 0), 6: stop}), journal), unique=unique)
+    assert sent(journal)[1:] == [(A, "cancel", "accepted" if unique else "rejected")]
+    assert [row["own"] for row in result["open_orders"]] == ([] if unique else [False])
+
+
+def test_a_run_with_cash_goes_on_with_its_balance(rehearse, tmp_path):
+    journal = tmp_path / "run.jsonl"
+    first, second, fresh = rehearse(
+        (Plan({2: lambda ctx: ctx.buy(A, 3, limit=110), 3: stop}), journal),
+        (Plan({4: lambda ctx: ctx.buy(A, 3, limit=110), 5: stop}), journal),
+        (Plan({6: stop}), tmp_path / "new.jsonl"),
+        cash="1000",
+    )
+    assert fresh["cash"] == 1000 and 1000 - 3 * 110 <= first["cash"] < 1000
+    assert second["cash"] <= first["cash"] - 3 * 100
+
+
+def test_a_target_is_priced_off_its_last_close(tmp_path):
+    days = 10
+    close = np.full(days, 10_000.0)
+    frame = {"time": np.datetime64("2024-01-01", "ns") + np.arange(days) * np.timedelta64(1, "D")}
+    frame |= {"open": close, "high": close, "low": close, "close": close, "volume": close}
+
+    class Target:
+        def on_start(self, ctx):
+            ctx.target(A, 5)  # no close yet: refused
+
+        def on_bar(self, ctx, bar):
+            ctx.target(A, 10)
+
+    result = pyatl.trade(Target(), {A: frame}, journal=tmp_path / "run.jsonl", warmup=2, limit_offset=0.01)
+    lines = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()[1:]]
+    assert {(line["type"], float(line["price"])) for line in lines if line["action"] == "place"} == {("LIMIT", 10100)}
+    assert (result.refused, result.positions) == (1, {A: 10})
+    with pytest.raises(ValueError, match="limit_offset is at least 0 and below 0.3"):
+        pyatl.trade(Target(), {A: frame}, journal=tmp_path / "two.jsonl", limit_offset=0.3)
+
+
+def test_every_broker_stores_each_login_it_takes(stored, monkeypatch):
+    for broker in _brokers.names():
+        for env in (None, "real"):
+            try:
+                _, prompts = _brokers.login_prompts(broker, env)
+            except ValueError:
+                continue
+            answers = [
+                "" if "Enter" in prompt else "/key.pem" if "path" in prompt else "12345678" for prompt in prompts
+            ]
+            typed = iter(answers)
+            monkeypatch.setattr(getpass, "getpass", lambda prompt, typed=typed: next(typed))
+            pyatl.login(broker, env)
+            ((name, document),) = stored.items()
+            fields = [prompt.split(" (")[0].replace(" ", "_") for prompt, answer in zip(prompts, answers) if answer]
+            assert name.startswith(f"{broker}/") and set(document) - {"demo"} == set(fields)
+            stored.clear()
+
+
+def test_real_money_needs_env_real_written_out(tmp_path):
+    for broker in _brokers.names():
+        with pytest.raises(ValueError, match="has no demo|no login is stored|give cash"):
+            start(broker, tmp_path)
+    with pytest.raises(ValueError, match="env 'real' is not available at kis"):
+        start("kis", tmp_path, env="real")
+
+
+def test_a_login_is_stored_first_and_its_values_never_shown(stored, monkeypatch, tmp_path):
+    monkeypatch.setenv("UPBIT_ACCESS_KEY", "planted-key")
+    with pytest.raises(ValueError, match="set UPBIT_ACCESS_KEY and UPBIT_SECRET_KEY") as caught:
+        start("upbit", tmp_path, env="real")
+    monkeypatch.setenv("UPBIT_SECRET_KEY", "planted-secret")
+    with pytest.raises(ValueError, match="journal") as later:
+        start("upbit", tmp_path, env="real")
+    stored["kis/demo"] = KIS_REAL
+    with pytest.raises(ValueError, match="stored as kis/demo is not for env 'demo'") as wrong:
+        start("kis", tmp_path)
+    stored["kis/demo"] = OSError("planted")
+    with pytest.raises(RuntimeError, match="could not be read .OSError") as failed:
+        start("kis", tmp_path)
+    assert all("planted" not in shown(error.value) for error in (caught, later, wrong, failed))
+
+
+def test_one_run_at_a_time_takes_any_journal(stored, tmp_path):
+    import fcntl
+
+    stored.update({"kis/demo": KIS_DEMO, "kis/real": KIS_REAL})
+    with pytest.raises(ValueError, match="journal"):
+        start("kis", tmp_path)
+    (lock,) = (tmp_path / "XDG_STATE_HOME/pyatl").glob("kis-demo.lock")
+    with lock.open() as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        for journal in (tmp_path, tmp_path / "XDG_STATE_HOME"):
+            with pytest.raises(RuntimeError, match="another pyatl run trades at kis-demo"):
+                start("kis", journal)
+    tokens = tmp_path / "XDG_CACHE_HOME/cmdatl/tokens"
+    assert [folder.stat().st_mode & 0o777 for folder in (tokens, tokens.parent, lock.parent)] == [0o700] * 3
+
+
+def test_the_account_is_in_the_journals_scope(stored, tmp_path):
+    journal = tmp_path / "mock.jsonl"
+    close = np.full(3, 100.0)
+    days = {"time": np.datetime64("2024-01-01", "ns") + np.arange(3) * np.timedelta64(1, "D")}
+    days |= {"open": close, "high": close, "low": close, "close": close, "volume": close}
+    pyatl.trade(Plan({0: lambda ctx: ctx.target(A, 1)}), {A: days}, journal=journal)
+    assert "mock:pyatl" in journal.read_text().splitlines()[0]  # else the start below would go on to the broker
+    scopes = []
+    for account in ("11111111", "22222222", "11111111"):
+        stored.update({"kis/demo": KIS_DEMO | {"account_number": account}, "kis/real": KIS_REAL})
+        with pytest.raises(ValueError, match="belongs to mock:pyatl, not to kis-demo-") as caught:
+            start("kis", journal)
+        scopes.append(str(caught.value).rsplit(" ", 1)[1])
+    assert scopes[0] != scopes[1] and scopes[0] == scopes[2]
