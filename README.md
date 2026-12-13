@@ -26,7 +26,7 @@ result = pyatl.backtest(Hold(), {"005930": frame}, commission=0.00015, sell_tax=
 print(result.closing_equity, result.total_return, result.max_drawdown)
 ```
 
-`pyatl.trade()` runs the same strategy through algotradelib's live trading loop on a mock broker; no real order is sent.
+`pyatl.trade()` runs the same strategy through algotradelib's live trading loop, on a mock broker or at a real one.
 
 ![pyatl and algotradelib](docs/architecture.png)
 
@@ -46,7 +46,7 @@ pip install git+https://github.com/algotradelib/pyatl.git
 
 ## Status
 
-Early: it backtests Korean (KRX) stocks in whole shares, and does not trade at a real broker yet.
+Early: it backtests Korean (KRX) stocks in whole shares; trading at a broker is new and runs on Linux and macOS.
 
 ## Acknowledgements
 

@@ -1,0 +1,91 @@
+---
+title: "Trading at a broker"
+---
+
+`trade()` runs a strategy at one of algotradelib's brokers as it does on the mock, with `broker=` and the symbols in place of the bars.
+**It places orders.**
+It runs until Ctrl-C, withdraws its own open orders, and returns once the broker shows them gone.
+Trading at a broker is available on Linux and macOS, not on Windows.
+
+## A login
+
+`pyatl.login()` asks for a broker's login and stores it in the system's key store; it needs `pip install "pyatl[login]"`.
+Nothing typed is shown, and nothing is sent to the broker.
+
+```python
+import pyatl
+
+pyatl.login("kis")  # the demo; a broker without one: pyatl.login("upbit", env="real")
+```
+
+Without a stored login, where one login is enough, `trade()` reads the variables `<BROKER>_<FIELD>`, such as `UPBIT_ACCESS_KEY` and `UPBIT_SECRET_KEY`.
+
+## A run
+
+```python
+class Hold:
+    def on_bar(self, ctx, bar):
+        ctx.target(bar.symbol, 1)
+
+
+result = pyatl.trade(Hold(), ["005930"], broker="kis", interval="1m", journal="kis-demo.jsonl", limit_offset=0.01)
+print(result.ending, result.open_orders)
+```
+
+`env` is "demo" where the broker has one.
+A broker without a demo trades real money, and only with `env="real"` written out.
+`limit_offset` sends each target as a limit that far from the last close; without it a target is a market order.
+`fills`, `orders`, `cash` and `positions` are None at a broker; `open_orders` lists the others' orders left on the symbols.
+
+## What every run does
+
+- Any order resting on the run's symbols refuses the start, one of an earlier run too: cancel it by hand.
+- The run may cancel only the orders the broker acknowledged to it.
+  Where the broker never gives an order's number to another (Alpaca, Upbit), that is for the run's life; elsewhere for the market day on which it was sent.
+  An order of the run's from an earlier market day is no longer its own: Ctrl-C does not cancel it and raises, naming it.
+- Another's order is never cancelled.
+  It holds its symbol: nothing is placed there until the broker no longer lists it, and so does a cancel that failed.
+- The run sees only the orders the broker lists, so its symbols are its alone meanwhile: no order on them by hand, in an app or by cmdatl.
+- One pyatl run trades at a broker and environment on a computer at a time, whatever the journal.
+- A journal belongs to one broker, environment, key and account.
+  Give the same file again after a stop or a crash, and settle what it still waits for before changing the key.
+- `target(symbol, 0)` sells the whole holding, fractions included.
+- `max_order_value` values a market order at the last price; it may fill above it.
+- Access tokens and market calendars are kept where cmdatl keeps them (`$XDG_CACHE_HOME/cmdatl`, else `~/.cache/cmdatl`), so pyatl and cmdatl share one token per key.
+
+## Brokers
+
+### KIS (`kis`)
+
+- The demo reads market data with a real login: store both, `pyatl.login("kis")` and `pyatl.login("kis", env="real")`.
+- KIS gives one access token a minute: a start right after another may be refused; start again a minute later.
+
+### Kiwoom (`kiwoom`)
+
+- Demo only.
+- The run assumes what Kiwoom does not document: a holdings read lists every position, and a row's tradable quantity covers the whole holding.
+- Kiwoom states no trading calendar: the run checks every minute that the market trades that day.
+
+### Toss Securities (`tossinvest`)
+
+- No demo: `env="real"` trades real money.
+- Conditional orders are not listed, so the run does not see them: place none on its symbols.
+
+### Alpaca (`alpaca`)
+
+- Demo (paper trading) only.
+- Alpaca states no buying power: `cash=` is required, what a new run may spend, with its fees from `commission`, `min_commission` and `sell_tax`.
+  A journal that holds a run goes on with that run's own balance.
+- Every buy needs a limit: give `limit_offset`, or `limit=` to `buy`.
+- Positions are the account's; the run sells only what it bought.
+
+### Upbit (`upbit`)
+
+- No demo: `env="real"` trades real money.
+- A market buy is refused: give `limit_offset`, or `limit=` to `buy`.
+
+### Binance (`binance`)
+
+- The testnet only (`env="demo"`); the login is an API key and the path of its Ed25519 private key.
+- A limit is good until cancelled, but an order's number may come back on another day: one resting past 00:00 UTC is no longer the run's.
+  Ctrl-C then raises, naming it; cancel it by hand.

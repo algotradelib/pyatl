@@ -122,18 +122,19 @@ def trade(
     Returns
     -------
     TradeResult
-        The mock's orders, fills, cash and positions at the end; the orders a broker run left.
+        The mock's orders, fills, cash and positions at the end; at a broker, the others' orders left on the symbols.
 
     Raises
     ------
     RuntimeError
-        If the run did not end cleanly, such as an order of the run's not shown gone, or at a broker if an order
-        rests on one of the symbols at the start.
+        If the run did not end cleanly, such as an order of the run's not shown gone, which the message names, or at a
+        broker if an order rests on one of the symbols at the start.
 
     Notes
     -----
-    If a handler raises, the run's open orders are withdrawn and the exception is raised; so is Ctrl-C on the mock.
-    Python delivers Ctrl-C to the main thread only.
+    If a handler raises, the run's open orders are withdrawn and the exception is raised; so is Ctrl-C on the mock. At a
+    broker Ctrl-C is the normal stop: the run's open orders are withdrawn and the result returned. Python delivers
+    Ctrl-C to the main thread only.
 
     An order refused by the run's checks or the broker, such as a buy above the cash left, is counted in `refused`. So
     is a target, `buy` or `sell` in `on_stop`: the run is already stopping, and it is not sent.
@@ -146,8 +147,9 @@ def trade(
     - Only a bar that ends after the start may trade; ask for orders in a bar handler, not in `on_start`.
     - Any order resting on the symbols refuses the start, one of an earlier run too: cancel it by hand.
       The run may cancel only the orders the broker acknowledged to it: for the run's life where the broker never
-      gives an order's number to another, else for that market day. Any other order on a symbol, and one whose cancel
-      failed, keeps the run from placing on that symbol until the broker no longer lists it.
+      gives an order's number to another, else for that market day; one it may no longer cancel makes the stop raise.
+      Another's order is never cancelled: it, and an order whose cancel failed, keeps the run from placing on that
+      symbol until the broker no longer lists it.
     - The run sees only listed orders, so its symbols are its alone: no order by hand, by cmdatl or in an app on them
       meanwhile. One pyatl run trades at a broker and environment on a computer at a time.
     - Not available on Windows.

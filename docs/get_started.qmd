@@ -107,3 +107,4 @@ pd.DataFrame(run.orders).head()
 The run sends one order per symbol until that one is accounted for: a target waits, and a `buy` or `sell` is dropped, as is one in `on_start`.
 The run ends with the data: open orders are withdrawn and positions are kept.
 Each run needs a new journal file, which records every order.
+The same call with `broker=` trades at a real broker: see [Trading at a broker](guides/brokers.qmd).
