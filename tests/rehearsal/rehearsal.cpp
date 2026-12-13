@@ -69,7 +69,7 @@ private:
   int lists_{0};
 };
 
-/** Hourly bars with a grid of 0.01, from the second bar on; the run trades all symbols but the third. */
+/** Hourly bars from the second on, on a grid of 0.01 but the second symbol's, which is free; the run trades the first two. */
 struct Rehearsal {
   explicit Rehearsal(
     const std::vector<Series>& data, const std::optional<std::string>& cash = {},
@@ -80,6 +80,10 @@ struct Rehearsal {
     for (const auto& series : data) {
       instruments.push_back(market::reference_of(series.symbol));
       instruments.back().price_rule_.bands_ = {{atl::Decimal64(0, 0), atl::Decimal64(1, 2)}};
+      if (run.universe_.size() == 1) {
+        instruments.back().price_rule_.kind_ = atl::PriceRule::Kind::UNCONSTRAINED;
+        instruments.back().price_rule_.bands_.clear();
+      }
       if (run.universe_.size() < 2) {
         run.universe_.push_back(instruments.back().id_);
       }

@@ -207,7 +207,10 @@ public:
     auto answer =
       own ? session_->cancel(ref, instruction) : Answer(refusal("not sent: the order is not this run's own"));
     if (!answer) {
-      if (!own && stop_->requested()) {
+      if (
+        !own && stop_->requested() &&
+        std::find(refused_at_stop_.begin(), refused_at_stop_.end(), ref) == refused_at_stop_.end()
+      ) {
         refused_at_stop_.push_back(ref);
       }
       for (const auto& ack : acknowledged_) {

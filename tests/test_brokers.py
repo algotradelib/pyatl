@@ -137,18 +137,17 @@ def test_the_run_cancels_its_own_order_and_withdraws_it_at_ctrl_c(rehearse, tmp_
 
 
 def test_ctrl_c_leaves_anothers_order_and_reports_it(rehearse, tmp_path):
-    """The other order holds A; B's limit is on the broker's grid of 0.01, not KRX's."""
+    """The other order holds A; B's limit keeps 8 places on the broker's free grid, not KRX's."""
     journal = tmp_path / "run.jsonl"
-    plan = Plan({3: lambda ctx: ctx.buy(B, 1, limit=90.25), 5: lambda ctx: ctx.target(A, 1), 7: stop})
+    plan = Plan({3: lambda ctx: ctx.buy(B, 1, limit=90.125), 5: lambda ctx: ctx.target(A, 1), 7: stop})
     (result,) = rehearse((plan, journal, "hand order"))
     assert (result["ending"], [(row["symbol"], row["quantity"]) for row in result["open_orders"]]) == (
         "clean",
         [(A, 2)],
     )
-    answers = sent(journal)
-    assert (answers[0], answers[-1]) == ((B, "place", "accepted"), (B, "cancel", "accepted"))
-    assert all(outcome == "rejected" for symbol, _, outcome in answers if symbol == A)
-    assert 90.25 in prices(journal)
+    held = [(A, "cancel", "rejected"), (A, "place", "rejected"), (A, "cancel", "rejected")]
+    assert sent(journal) == [(B, "place", "accepted"), *held, (B, "cancel", "accepted")]
+    assert 90.125 in prices(journal)
 
 
 def test_an_order_resting_at_the_start_refuses_it(rehearse, tmp_path):
