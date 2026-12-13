@@ -233,11 +233,13 @@ struct DeferredContext {
   auto now() const {
     return ctx.now();
   }
-
-  const atl::Instrument* find_instrument(const atl::InstrumentId& id) const {
-    return ctx.find_instrument(id);
-  }
 };
+
+/** @brief The reference data of a live run's instrument; a broker's grid can differ from pyatl's. */
+template <class Ctx>
+const atl::Instrument* broker_instrument(const DeferredContext<Ctx>& deferred, const atl::InstrumentId& id) {
+  return deferred.ctx.find_instrument(id);
+}
 
 /** `Adapter` in a live run: takes the GIL for each call, and calls nothing once the run has failed. */
 template <class Adapter>

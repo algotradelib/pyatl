@@ -49,6 +49,12 @@ struct Bar {
   }
 };
 
+/** @brief None: a backtest keeps pyatl's grid. */
+template <class Ctx>
+const atl::Instrument* broker_instrument(const Ctx&, const atl::InstrumentId&) {
+  return nullptr;
+}
+
 /**
  * The running `Context<Tag>`, whose type is a template parameter of every handler, erased behind function
  * pointers that `bind` sets. Valid only during a handler call; outside one every method raises.
@@ -78,7 +84,7 @@ public:
       return static_cast<Ctx*>(p)->portfolio().cash_in(currency);
     };
     instrument_ = [](void* p, const atl::InstrumentId& id) {
-      return static_cast<Ctx*>(p)->find_instrument(id);
+      return broker_instrument(*static_cast<Ctx*>(p), id);
     };
     now_ = to_ns(ctx.now());
   }
@@ -163,8 +169,9 @@ private:
       throw std::invalid_argument("limit is a finite price above 0");
     }
     const auto& rule = instrument != nullptr ? instrument->price_rule_ : market::price_rule();
-    std::uint8_t scale = 0;
-    for (const auto& band : rule.bands_) {
+    std::uint8_t scale = market::price_scale;
+    for (std::size_t i = 0; instrument != nullptr && i < rule.bands_.size(); ++i) {
+      const auto& band = rule.bands_[i];
       scale =
         std::max({scale, atl::decimal_normalized(band.from_).scale(), atl::decimal_normalized(band.tick_).scale()});
     }
