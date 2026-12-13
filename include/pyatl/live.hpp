@@ -38,11 +38,6 @@ inline constexpr std::chrono::hours SETTLE_WITHIN{24};
 /** How often a wait looks for Ctrl-C, in real time. */
 inline constexpr std::chrono::milliseconds INTERRUPT_EVERY{100};
 
-/** How a read before the run is tried again: cmdatl's `START_RETRIES`. */
-inline constexpr atl::live::StartRetries START_RETRIES{
-  2, std::chrono::seconds(2), std::chrono::seconds(61), std::chrono::seconds(61)
-};
-
 /** Notes a wait before a read before the run is tried again; takes the GIL itself. */
 inline void note_start_wait(const std::string& what, const atl::live::StartWait& wait) {
   nb::gil_scoped_acquire gil;
@@ -431,37 +426,34 @@ inline TradeResult trade_result_of(const atl::mock::Market& market, std::string 
 }
 
 /** A run's hooks: reference reads tried again, the cancels refused as another's at the stop, and the run's cash. */
-template <class Clock, class Others>
+template <class Others>
 struct RunHooks : atl::live::RunHooks {
-  Clock& clock;
   Failure& failure;
   atl::live::StartBudget* budget; // none: one read
   Others& refused_as_others;
   std::optional<double>& cash;
   std::string& interrupted_at; // the symbol whose reference read Ctrl-C ended
+  std::string& owed; // the orders owed at the end
 
-  template <class Market>
-  auto reference(Market& market, const atl::InstrumentId& id) {
-    atl::live::StartBudget once;
+  template <class Market, class Clock>
+  auto reference(Market& market, const atl::InstrumentId& id, Clock& clock) {
     const auto read = [&market, &id] {
       return market.instrument(id);
     };
+    if (budget == nullptr) {
+      return read();
+    }
     const auto note = [&id](const atl::live::StartWait& wait) {
       note_start_wait("reference data for " + id.symbol_, wait);
     };
     const auto stopped = [this] {
       return failure.interrupted() || failure.raised();
     };
-    const auto retries = budget != nullptr ? START_RETRIES : atl::live::StartRetries{0, {}, {}, {}};
-    auto answer = atl::live::read_at_start(read, clock, note, budget != nullptr ? *budget : once, retries, stopped);
+    auto answer = atl::live::read_at_start(read, clock, note, *budget, atl::live::StartRetries{}, stopped);
     if (answer.refused_ == atl::live::StartRead::INTERRUPTED) {
       interrupted_at = id.symbol_;
     }
     return std::move(answer.answer_);
-  }
-
-  bool ready() {
-    return true;
   }
 
   template <class Runner>
@@ -473,6 +465,11 @@ struct RunHooks : atl::live::RunHooks {
   void ended(Runner& runner, const atl::live::RunResult&) {
     if (const auto booked = runner.run_cash()) {
       cash = to_double(booked->amount_);
+    }
+    for (const auto& one : runner.obligations()) {
+      owed += std::string(owed.empty() ? "" : ", ") + side_text(one.side_) + " " + one.quantity_.str() + " " +
+        one.instrument_.symbol_ +
+        (one.order_id_.empty() ? " (journal id " + one.journal_id_ : " (order id " + one.order_id_) + ")";
     }
   }
 };
@@ -501,20 +498,22 @@ LiveEnd trade_live(
   LiveEnd out;
   std::string unclean;
   std::string interrupted_at;
+  std::string owed;
   {
     nb::gil_scoped_release released;
     const auto steps = [&](auto adapter) {
-      RunHooks<Clock, Others> hooks{{}, clock, failure, market_budget, others, out.cash, interrupted_at};
+      RunHooks<Others> hooks{{}, failure, market_budget, others, out.cash, interrupted_at, owed};
       return atl::live::trade(session, market, journal, std::move(adapter), run, stop, clock, nothing_rests, hooks);
     };
     try {
       auto result = handlers.takes_bar() ?
         steps(LiveOnBar{{PyOnBar{{&handlers}}, &failure, &pricing, first_trading_end}}) :
         steps(LiveOnBars{{PyOnBars{{&handlers}}, &failure, &pricing, first_trading_end}});
-      // Ctrl-C while a reference read waited: the normal stop, before anything was sent.
+      // Ctrl-C while a reference read waited: the normal stop, unless recovery left an order owed.
       if (!interrupted_at.empty() && failure.interrupted()) {
-        result.end_ = atl::live::RunEnd::CLEAN;
-        result.detail_ = "Ctrl-C while reference data for " + interrupted_at + " waited to be read again";
+        result.end_ = owed.empty() ? atl::live::RunEnd::CLEAN : atl::live::RunEnd::OWED_AT_END;
+        result.detail_ = "Ctrl-C while reference data for " + interrupted_at + " waited to be read again" +
+          (owed.empty() ? "" : "; owed: " + owed);
       }
       out.ending = ending_text(result);
       if (const auto& report = result.report_) {

@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import traceback
@@ -122,7 +123,10 @@ def rehearse(tmp_path_factory):
         return rehearsal.rehearse(runs, series, unique, cash, exposure)
 
     run.gate_steps = lambda: rehearsal.gate_steps(series)
-    run.first_decision = lambda plan, warmup, journal: rehearsal.first_decision(plan, series, warmup, str(journal))
+    run.first_decision = lambda plan, warmup, journal, fault: rehearsal.first_decision(
+        plan, series, warmup, str(journal), fault
+    )
+    run.interrupted = lambda plan, journal, owed: rehearsal.interrupted(plan, series, str(journal), owed)
     return run
 
 
@@ -213,16 +217,30 @@ def test_the_gate_holds_a_symbol_while_a_refused_cancel_is_listed(rehearse):
     assert rehearse.gate_steps() == [True] * 9
 
 
-def test_the_first_decision_sees_warmup_finished_bars(rehearse, tmp_path):
-    """Bar warmup + 3 is the first to end after the start; the broker lists the bar in progress."""
+@pytest.mark.parametrize("fault", ["unfinished", "unfinished late"])
+def test_the_first_decision_sees_warmup_finished_bars(rehearse, tmp_path, fault):
+    """Bar warmup + 3 is the first to end after the start; the broker lists the bar in progress; "late" polls after."""
     for warmup in (0, 1, 3):
         seen = []
         plan = SimpleNamespace(
             on_bar=lambda ctx, bar, seen=seen: seen.append(int(bar.close) - 100) if bar.symbol == A else None
         )
-        rehearse.first_decision(plan, warmup, tmp_path / f"{warmup}.jsonl")
-        shown = max(warmup, 1)  # at 0, one: a read of one row would list only the bar in progress
-        assert seen[: seen.index(warmup + 3)] == list(range(warmup + 3 - shown, warmup + 3)), seen
+        rehearse.first_decision(plan, warmup, tmp_path / f"{warmup}.jsonl", fault)
+        before = seen[: seen.index(warmup + 3)]
+        assert len(before) >= warmup and before == list(range(warmup + 3 - len(before), warmup + 3)), seen
+
+
+def test_ctrl_c_at_a_reference_read_stops_cleanly_unless_an_order_is_owed(rehearse, tmp_path):
+    """The broker lists no order; the second journal holds a buy sent with no answer."""
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)  # also where started with Ctrl-C ignored
+    try:
+        clean = "clean: Ctrl-C while reference data for 005930 waited to be read again"
+        assert rehearse.interrupted(Plan({}), tmp_path / "clean.jsonl", False)["ending"] == clean
+        owed = r"an order is not accounted for: Ctrl-C .*; owed: buy 1 005930 \(journal id dead-1\)"
+        with pytest.raises(RuntimeError, match=owed):
+            rehearse.interrupted(Plan({}), tmp_path / "owed.jsonl", True)
+    finally:
+        signal.signal(signal.SIGINT, before)
 
 
 def test_a_target_is_priced_off_its_last_close(tmp_path):

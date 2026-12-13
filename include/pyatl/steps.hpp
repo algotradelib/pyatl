@@ -22,7 +22,6 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
-#include <functional>
 #include <map>
 #include <optional>
 #include <ratio>
@@ -93,6 +92,21 @@ inline atl::strategy::RiskLimits limits_of(const BrokerRun& asked, bool states_b
   return limits;
 }
 
+/** @brief Makes `folder`, its missing parts for this user alone. @throws std::runtime_error unless it is theirs alone. */
+inline void private_folder(const std::filesystem::path& folder) {
+  if (const int error = atl::network::make_private_folders(folder)) {
+    throw std::runtime_error("the folder " + folder.string() + " could not be made: " + std::strerror(error));
+  }
+  const int opened = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+  const bool alone = opened >= 0 && atl::network::owned_privately(opened, S_IFDIR);
+  if (opened >= 0) {
+    ::close(opened);
+  }
+  if (!alone) {
+    throw std::runtime_error("the folder " + folder.string() + " is not a folder of yours alone");
+  }
+}
+
 /** @brief The runs' lock folder, in the home the account database names for this user; not made here. */
 inline std::filesystem::path lock_folder() {
   passwd entry{};
@@ -112,17 +126,7 @@ class RunLock {
 public:
   RunLock(const std::filesystem::path& folder, const std::string& name)
   : lock_((folder.lexically_normal() / (name + ".lock")).string()) {
-    if (const int error = atl::network::make_private_folders(folder)) {
-      throw std::runtime_error("the folder " + folder.string() + " could not be made: " + std::strerror(error));
-    }
-    const int opened = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    const bool alone = opened >= 0 && atl::network::owned_privately(opened, S_IFDIR);
-    if (opened >= 0) {
-      ::close(opened);
-    }
-    if (!alone) {
-      throw std::runtime_error("the folder " + folder.string() + " is not a folder of yours alone");
-    }
+    private_folder(folder);
     const auto never = [] {
       return false;
     };
@@ -338,24 +342,28 @@ inline void raise_signals() {
 /** @brief Real time for the reads before the run, where Ctrl-C raises. */
 inline auto start_clock() {
   return atl::runner::SlicedClock(
-    std::function<bool()>([] {
+    [] {
       raise_signals();
       return false;
-    }),
+    },
     INTERRUPT_EVERY
   );
 }
 
-/** @brief A read before the run, tried again within `START_RETRIES`; Ctrl-C or a failure ends the start. */
+/** @brief A read before the run, tried again within `StartRetries{}`; Ctrl-C or a failure ends the start. */
 template <class Ask>
 auto read_at_start(const std::string& what, Ask ask, atl::live::StartBudget& budget) {
-  auto clock = start_clock();
-  const auto note = [&what](const atl::live::StartWait& wait) {
-    note_start_wait(what, wait);
-  };
-  auto answer = atl::live::read_at_start(ask, clock, note, budget, START_RETRIES, [] {
-    return false; // the clock raises
-  });
+  raise_signals();
+  auto answer = [&] {
+    nb::gil_scoped_release released; // the signal checks and notes take it
+    auto clock = start_clock();
+    const auto note = [&what](const atl::live::StartWait& wait) {
+      note_start_wait(what, wait);
+    };
+    return atl::live::read_at_start(ask, clock, note, budget, atl::live::StartRetries{}, [] {
+      return false; // the clock raises
+    });
+  }();
   raise_signals(); // so that a failed read does not hide Ctrl-C
   if (!answer.answer_) {
     const auto& error = answer.answer_.error();
@@ -390,8 +398,7 @@ TradeResult run_steps(
   if (warmup < 0) {
     throw std::invalid_argument("warmup is 0 or more");
   }
-  // The newest row a broker lists is the bar in progress, which is withheld: one more than the warm-up, two at least.
-  settings.bar_count_ = std::max(warmup, 1) + 1;
+  settings.bar_count_ = warmup + 2; // one row may be unfinished, and one may be the first to trade
   TargetPricing pricing(limit_offset);
   std::unordered_map<std::string, atl::InstrumentId> ids;
   for (const auto& id : settings.universe_) {

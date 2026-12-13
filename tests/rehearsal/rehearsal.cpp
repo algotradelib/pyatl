@@ -10,8 +10,10 @@
 #include <nanobind/stl/vector.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -23,7 +25,8 @@ namespace {
 /**
  * The mock broker's session, with faults named in `fault`: "refused cancel" refuses the first cancel; "hand order"
  * places a buy of 2 on the first symbol beside the run, "outside" one of 20 on the last; "duplicate" lists the first
- * order twice; "unfinished" lists the bar in progress as the newest row, as a broker does.
+ * order twice; "unfinished" lists the bar in progress as the newest row, as a broker does; "late" moves the market an
+ * hour at the first reference read; "refused reference" refuses that read for the broker's rate.
  */
 class Faulty : public atl::BlockingSession<atl::mock::MockClient> {
 public:
@@ -39,6 +42,11 @@ public:
     last_(std::move(last)) {
     if (has("refused cancel")) {
       refuse_next_cancel();
+    }
+    if (has("refused reference")) {
+      atl::BrokerError refused;
+      refused.category_ = atl::ErrorCategory::RATE_LIMIT;
+      client().fail_next(atl::mock::Call::INSTRUMENT, refused);
     }
   }
 
@@ -63,6 +71,14 @@ public:
       answer.value().orders_.push_back(answer.value().orders_.front());
     }
     return answer;
+  }
+
+  auto instrument(const atl::InstrumentId& id) {
+    if (has("late") && !late_) {
+      late_ = true;
+      market_->advance_to(market_->now() + std::chrono::hours(1));
+    }
+    return BlockingSession::instrument(id);
   }
 
   auto bars(const atl::BarQuery& query) {
@@ -95,6 +111,26 @@ private:
   const std::vector<atl::BarSeries>* all_;
   atl::InstrumentId first_, last_;
   int lists_{0};
+  bool late_{false};
+};
+
+/** The mock market's clock, where Ctrl-C arrives in the first wait. */
+class CtrlC : public TradeClock {
+public:
+  CtrlC(atl::mock::Market& market, TimePoint last_bar, Failure& failure, bool& pressed)
+  : TradeClock(market, last_bar, failure), failure_(&failure), pressed_(&pressed) {}
+
+  void wait_for(std::chrono::nanoseconds duration) {
+    TradeClock::wait_for(duration);
+    if (!std::exchange(*pressed_, true)) {
+      PyErr_SetInterrupt();
+      failure_->check_signals();
+    }
+  }
+
+private:
+  Failure* failure_;
+  bool* pressed_;
 };
 
 /** Hourly bars from the second on, on a grid of 0.01 but the second symbol's, which is free; the run trades the first two. */
@@ -177,10 +213,12 @@ nb::list rehearse(
   return out;
 }
 
-/** Runs `strategy` from the end of bar `warmup + 2`, so that more bars have ended than it warms up on; "unfinished". */
-nb::dict first_decision(nb::handle strategy, const std::vector<Series>& data, int warmup, const std::string& journal) {
+/** Runs `strategy` from the end of bar `warmup + 2`, so that more bars have ended than it warms up on. */
+nb::dict first_decision(
+  nb::handle strategy, const std::vector<Series>& data, int warmup, const std::string& journal, const std::string& fault
+) {
   Rehearsal market(data, {}, {}, static_cast<std::size_t>(warmup) + 2);
-  Faulty session(*market.mock, "unfinished", market.run.universe_.front(), market.last, &market.all);
+  Faulty session(*market.mock, fault, market.run.universe_.front(), market.last, &market.all);
   const auto clock_of = [&](Failure& failure) {
     return TradeClock(*market.mock, market.last_bar, failure);
   };
@@ -188,6 +226,37 @@ nb::dict first_decision(nb::handle strategy, const std::vector<Series>& data, in
   return to_dict(run_steps(
     strategy, session, session, journal, "mock:rehearsal", market.run, warmup, {false, std::chrono::hours(-4)}, {},
     clock_of, budget, budget
+  ));
+}
+
+/** Ctrl-C while the first reference read waits to be read again; with `owed`, the journal holds an unanswered buy. */
+nb::dict interrupted(nb::handle strategy, const std::vector<Series>& data, const std::string& journal, bool owed) {
+  Rehearsal market(data);
+  if (owed) {
+    atl::runner::FileJournal dead(journal, "mock:rehearsal");
+    atl::runner::JournalEntry pending;
+    pending.id_ = "dead-1";
+    pending.action_ = atl::runner::JournalAction::PLACE;
+    pending.outcome_ = atl::runner::JournalOutcome::PENDING;
+    pending.recorded_at_ = market.mock->now();
+    pending.instrument_ = market.run.universe_.front();
+    pending.side_ = atl::OrderSide::BUY;
+    pending.quantity_ = atl::Decimal64(1, 0);
+    pending.price_ = atl::Decimal64(90, 0);
+    pending.baseline_ = atl::Decimal64(0, 0);
+    if (!dead.open() || !dead.append(pending)) {
+      throw std::runtime_error("the journal could not be written");
+    }
+  }
+  Faulty session(*market.mock, "refused reference", market.run.universe_.front(), market.last);
+  bool pressed = false;
+  const auto clock_of = [&](Failure& failure) {
+    return CtrlC(*market.mock, market.last_bar, failure, pressed);
+  };
+  atl::live::StartBudget budget;
+  return to_dict(run_steps(
+    strategy, session, session, journal, "mock:rehearsal", market.run, 1, {false, std::chrono::hours(-4)}, {}, clock_of,
+    budget, budget
   ));
 }
 
@@ -244,4 +313,5 @@ NB_MODULE(rehearsal, m) {
   m.def("rehearse", &pyatl::rehearse);
   m.def("gate_steps", &pyatl::gate_steps);
   m.def("first_decision", &pyatl::first_decision);
+  m.def("interrupted", &pyatl::interrupted);
 }

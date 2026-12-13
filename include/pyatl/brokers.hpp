@@ -19,7 +19,6 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -178,6 +177,8 @@ inline atl::network::ClientStores client_stores() {
   if (!tokens || !calendars) {
     throw std::runtime_error("set HOME or XDG_CACHE_HOME to an absolute path");
   }
+  private_folder(*tokens);
+  private_folder(*calendars);
   return atl::network::file_stores(*tokens, *calendars);
 }
 
@@ -211,17 +212,11 @@ std::string scope_of(
 
 /** @brief Real time, in waits short enough to see Ctrl-C; the first wait after it returns at once, as cmdatl's. */
 inline auto broker_clock(Failure& failure) {
-  return atl::runner::SlicedClock(
-    std::function<bool()>([&failure, woke = false]() mutable {
-      failure.check_signals();
-      if (!woke && (failure.interrupted() || failure.raised())) {
-        woke = true;
-        return true;
-      }
-      return false;
-    }),
-    INTERRUPT_EVERY
-  );
+  auto signalled = [&failure] {
+    failure.check_signals();
+    return failure.interrupted() || failure.raised();
+  };
+  return atl::runner::SlicedClock(atl::runner::WakeOnce<decltype(signalled)>{signalled}, INTERRUPT_EVERY);
 }
 
 /** @brief Trades at `Client`'s broker until a stop. **This places orders.** Call it with the GIL held. */
@@ -235,12 +230,19 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   constexpr auto market = *Setup::market;
   const auto env = env_of<Client>(asked.broker, asked.env, false);
 
-  auto run = atl::live::broker_settings<Client>(asked.symbols);
+  atl::live::RunSettings run;
   run.interval_ = parse_interval(asked.interval);
   const bool daily_or_shorter = atl::bar_interval_length(run.interval_) || run.interval_ == atl::BarInterval::ONE_DAY;
   if (!daily_or_shorter || !atl::BrokerCaps<Client>::supports_interval(run.interval_)) {
     throw std::invalid_argument("interval '" + asked.interval + "' is not available at " + asked.broker);
   }
+  for (const auto& symbol : asked.symbols) {
+    run.universe_.push_back(atl::InstrumentId{market.country_, market.venue_, symbol});
+  }
+  run.country_ = market.country_;
+  run.currency_ = atl::Currency(std::string(market.currency_));
+  run.window_ = atl::live::session_window(market);
+  run.default_route_ = Setup::requires_order_venue ? market.order_venue_ : atl::Venue::UNSPECIFIED;
   run.limits_ = limits_of(asked, atl::BrokerCaps<Client>::has_buying_power, run.currency_);
   // cmdatl's cadences and closing.
   run.schedule_.tick_ = std::chrono::seconds(10);
