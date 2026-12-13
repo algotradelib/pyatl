@@ -25,7 +25,8 @@ NB_MODULE(_brokers, m) {
     .def_rw("symbols", &pyatl::BrokerRun::symbols)
     .def_rw("warmup", &pyatl::BrokerRun::warmup)
     .def_rw("amounts", &pyatl::BrokerRun::amounts)
-    .def_rw("max_orders_per_minute", &pyatl::BrokerRun::max_orders_per_minute);
+    .def_rw("max_orders_per_minute", &pyatl::BrokerRun::max_orders_per_minute)
+    .def_rw("lock_folder", &pyatl::BrokerRun::lock_folder);
   m.def(
     "trade",
     [](nb::handle strategy, const pyatl::BrokerRun& asked) {
@@ -34,6 +35,9 @@ NB_MODULE(_brokers, m) {
     "strategy"_a, "asked"_a
   );
   m.def("names", &pyatl::broker_names);
+  m.def("lock_folder", [] {
+    return pyatl::lock_folder().string();
+  });
   m.def("login_prompts", &pyatl::login_prompts, "broker"_a, "env"_a.none());
   m.def("login_document", &pyatl::login_document, "broker"_a, "env"_a, "answers"_a);
 }

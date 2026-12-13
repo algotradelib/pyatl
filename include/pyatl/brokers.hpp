@@ -270,7 +270,9 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   if (split_login<Client>) {
     reader = find_login<Client>(asked.broker, "real");
   }
-  const RunLock lock(asked.broker + "-" + env);
+  const RunLock lock(
+    asked.lock_folder.empty() ? lock_folder() : std::filesystem::path(asked.lock_folder), asked.broker + "-" + env
+  );
   const auto tls = atl::network::verified_tls();
   const auto stores = client_stores();
   Sessions sessions(connect(*tls, login, stores), reader ? connect(*tls, *reader, stores) : nullptr);

@@ -47,6 +47,13 @@ def stored(monkeypatch, tmp_path):
     monkeypatch.setitem(sys.modules, "keyring.errors", errors)
     for variable in ("XDG_CACHE_HOME", "XDG_STATE_HOME"):
         monkeypatch.setenv(variable, str(tmp_path / variable))
+
+    def run():  # the runs' lock in this test's folder, not the user's
+        asked = _brokers.BrokerRun()
+        asked.lock_folder = str(tmp_path / "locks/pyatl")
+        return asked
+
+    monkeypatch.setattr(pyatl._trade, "_broker_module", lambda: SimpleNamespace(BrokerRun=run, trade=_brokers.trade))
     for variable in os.environ:  # a login from the environment would reach the broker
         if variable.split("_")[0].lower() in _brokers.names():
             monkeypatch.delenv(variable)
@@ -197,7 +204,7 @@ def test_another_order_outside_the_run_counts_to_its_exposure(rehearse, tmp_path
 def test_a_duplicated_reference_does_not_offset_a_refused_cancel(rehearse, tmp_path):
     """At the stop the broker refuses A's cancel, and C's order is listed twice."""
     plan = Plan({3: rest, 5: stop})
-    with pytest.raises(RuntimeError, match="did not end cleanly"):
+    with pytest.raises(RuntimeError, match="did not end cleanly: not every order could be withdrawn"):
         rehearse((plan, tmp_path / "run.jsonl", "outside duplicate refused cancel"))
 
 
@@ -270,23 +277,23 @@ def test_a_login_is_stored_first_and_its_values_never_shown(stored, monkeypatch,
 
 
 def test_one_run_at_a_time_takes_any_journal(stored, monkeypatch, tmp_path):
-    """The lock is in the home the account database names, whatever HOME and XDG_STATE_HOME say."""
     import fcntl
     import pwd
 
     stored.update({"kis/demo": KIS_DEMO, "kis/real": KIS_REAL})
     with pytest.raises(ValueError, match="journal"):
         start("kis", tmp_path)
-    lock = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".local/state/pyatl/kis-demo.lock"
-    with lock.open() as held:
+    with (tmp_path / "locks/pyatl/kis-demo.lock").open() as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         for journal in (tmp_path, tmp_path / "XDG_STATE_HOME"):
-            monkeypatch.setenv("HOME", str(journal))
-            monkeypatch.setenv("XDG_STATE_HOME", str(journal))
             with pytest.raises(RuntimeError, match="another pyatl run trades at kis-demo"):
                 start("kis", journal)
-    tokens = tmp_path / "XDG_CACHE_HOME/cmdatl/tokens"
-    assert [folder.stat().st_mode & 0o777 for folder in (tokens, tokens.parent, lock.parent)] == [0o700] * 3
+    folders = [tmp_path / "XDG_CACHE_HOME/cmdatl/tokens", tmp_path / "XDG_CACHE_HOME/cmdatl", tmp_path / "locks"]
+    assert [folder.stat().st_mode & 0o777 for folder in folders] == [0o700] * 3
+    for home in (tmp_path, tmp_path / "other"):  # a run's own lock is where the account database says
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("XDG_STATE_HOME", str(home))
+        assert _brokers.lock_folder() == pwd.getpwuid(os.geteuid()).pw_dir + "/.local/state/pyatl"
 
 
 def test_the_account_is_in_the_journals_scope(stored, tmp_path):

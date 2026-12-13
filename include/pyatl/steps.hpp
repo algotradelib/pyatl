@@ -50,6 +50,7 @@ struct BrokerRun {
   int warmup{0};
   std::map<std::string, std::string> amounts; // such as "cash"; none given, none here
   std::optional<std::size_t> max_orders_per_minute;
+  std::string lock_folder; // empty: `pyatl::lock_folder()`
 
   std::optional<std::string> amount(const char* name) const {
     const auto found = amounts.find(name);
@@ -124,23 +125,25 @@ inline std::string private_folder(const char* variable, const char* otherwise, c
   return private_folder(std::filesystem::path(home) / otherwise / name);
 }
 
-/**
- * @brief Held by one run at a time, in the folder the account database names for this user; the file stays.
- * @throws std::runtime_error at once if another run holds it.
- */
+/** @brief The runs' lock folder, in the home the account database names for this user; not made here. */
+inline std::filesystem::path lock_folder() {
+  passwd entry{};
+  passwd* user = nullptr;
+  std::vector<char> text(16384);
+  if (
+    ::getpwuid_r(::geteuid(), &entry, text.data(), text.size(), &user) != 0 || user == nullptr ||
+    user->pw_dir == nullptr || user->pw_dir[0] != '/'
+  ) {
+    throw std::runtime_error("the account database names no absolute home folder for this user");
+  }
+  return std::filesystem::path(user->pw_dir) / ".local/state/pyatl";
+}
+
+/** @brief Held by one run at a time; the file stays. @throws std::runtime_error at once if another run holds it. */
 class RunLock {
 public:
-  explicit RunLock(const std::string& name) {
-    passwd entry{};
-    passwd* user = nullptr;
-    std::vector<char> text(16384);
-    if (
-      ::getpwuid_r(::geteuid(), &entry, text.data(), text.size(), &user) != 0 || user == nullptr ||
-      user->pw_dir == nullptr || user->pw_dir[0] != '/'
-    ) {
-      throw std::runtime_error("the account database names no absolute home folder for this user");
-    }
-    const auto path = private_folder(std::filesystem::path(user->pw_dir) / ".local/state/pyatl") + "/" + name + ".lock";
+  RunLock(const std::filesystem::path& folder, const std::string& name) {
+    const auto path = private_folder(folder) + "/" + name + ".lock";
     file_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (file_ < 0 || ::flock(file_, LOCK_EX | LOCK_NB) != 0) {
       const int why = errno;
