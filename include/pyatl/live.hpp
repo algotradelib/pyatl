@@ -438,6 +438,7 @@ struct RunHooks : atl::live::RunHooks {
   atl::live::StartBudget* budget; // none: one read
   Others& refused_as_others;
   std::optional<double>& cash;
+  std::string& interrupted_at; // the symbol whose reference read Ctrl-C ended
 
   template <class Market>
   auto reference(Market& market, const atl::InstrumentId& id) {
@@ -452,7 +453,11 @@ struct RunHooks : atl::live::RunHooks {
       return failure.interrupted() || failure.raised();
     };
     const auto retries = budget != nullptr ? START_RETRIES : atl::live::StartRetries{0, {}, {}, {}};
-    return atl::live::read_at_start(read, clock, note, budget != nullptr ? *budget : once, retries, stopped).answer_;
+    auto answer = atl::live::read_at_start(read, clock, note, budget != nullptr ? *budget : once, retries, stopped);
+    if (answer.refused_ == atl::live::StartRead::INTERRUPTED) {
+      interrupted_at = id.symbol_;
+    }
+    return std::move(answer.answer_);
   }
 
   bool ready() {
@@ -495,16 +500,22 @@ LiveEnd trade_live(
 ) {
   LiveEnd out;
   std::string unclean;
+  std::string interrupted_at;
   {
     nb::gil_scoped_release released;
     const auto steps = [&](auto adapter) {
-      RunHooks<Clock, Others> hooks{{}, clock, failure, market_budget, others, out.cash};
+      RunHooks<Clock, Others> hooks{{}, clock, failure, market_budget, others, out.cash, interrupted_at};
       return atl::live::trade(session, market, journal, std::move(adapter), run, stop, clock, nothing_rests, hooks);
     };
     try {
-      const auto result = handlers.takes_bar() ?
+      auto result = handlers.takes_bar() ?
         steps(LiveOnBar{{PyOnBar{{&handlers}}, &failure, &pricing, first_trading_end}}) :
         steps(LiveOnBars{{PyOnBars{{&handlers}}, &failure, &pricing, first_trading_end}});
+      // Ctrl-C while a reference read waited: the normal stop, before anything was sent.
+      if (!interrupted_at.empty() && failure.interrupted()) {
+        result.end_ = atl::live::RunEnd::CLEAN;
+        result.detail_ = "Ctrl-C while reference data for " + interrupted_at + " waited to be read again";
+      }
       out.ending = ending_text(result);
       if (const auto& report = result.report_) {
         out.refused = refused_in(*report);

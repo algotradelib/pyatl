@@ -10,7 +10,9 @@
 
 #include <nanobind/nanobind.h>
 
+#include <fcntl.h>
 #include <pwd.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -113,12 +115,23 @@ public:
     if (const int error = atl::network::make_private_folders(folder)) {
       throw std::runtime_error("the folder " + folder.string() + " could not be made: " + std::strerror(error));
     }
+    const int opened = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    const bool alone = opened >= 0 && atl::network::owned_privately(opened, S_IFDIR);
+    if (opened >= 0) {
+      ::close(opened);
+    }
+    if (!alone) {
+      throw std::runtime_error("the folder " + folder.string() + " is not a folder of yours alone");
+    }
     const auto never = [] {
       return false;
     };
     const auto taken = lock_.acquire(std::chrono::milliseconds(0), std::chrono::milliseconds(1), never, never);
     if (taken == Lock::Outcome::BUSY) {
       throw std::runtime_error("another pyatl run trades at " + name);
+    }
+    if (taken == Lock::Outcome::NOT_SINGLE) {
+      throw std::runtime_error("the lock " + lock_.path() + " is not a regular file with one name");
     }
     if (taken != Lock::Outcome::HELD) {
       throw std::runtime_error(
