@@ -56,7 +56,8 @@ std::string env_of(const std::string& broker, const std::optional<std::string>& 
   if (!env) {
     throw std::invalid_argument(broker + " has no demo: write env=\"real\" to trade with real money");
   }
-  throw std::invalid_argument("env '" + *env + "' is not available at " + broker + "; use '" + trading + "'");
+  const auto also = login && split_login<Client> ? " or 'real'" : "";
+  throw std::invalid_argument("env '" + *env + "' is not available at " + broker + "; use '" + trading + "'" + also);
 }
 
 /** @brief The fields of a login of `env`: one that only reads market data names no account. */

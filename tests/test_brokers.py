@@ -24,7 +24,7 @@ except ImportError:
     _brokers = None
 pytestmark = pytest.mark.skipif(_brokers is None, reason="this build or system has no _brokers")
 
-A, B = "005930", "000660"
+A, B, C = "005930", "000660", "000270"  # the run trades A and B; C is the account's
 KIS_REAL = {"app_key": "planted-key", "app_secret": "planted-secret", "demo": False}
 KIS_DEMO = KIS_REAL | {"demo": True, "account_number": "12345678"}
 
@@ -108,20 +108,21 @@ def rehearse(tmp_path_factory):
     close = 100.0 + np.arange(9)
     bars = {"time": np.datetime64("2024-01-02T00", "ns") + np.arange(9) * np.timedelta64(1, "h")}
     bars |= {"open": close, "high": close, "low": close, "close": close, "volume": close}
-    series = [_series(symbol, bars, "1h", "open", 4) for symbol in (A, B)]
+    series = [_series(symbol, bars, "1h", "open", 4) for symbol in (A, B, C)]
 
-    def run(*runs, unique=False, cash=None):
-        return rehearsal.rehearse(
-            [(plan, str(path), *(fault or [""])) for plan, path, *fault in runs], series, unique, cash
-        )
+    def run(*runs, unique=False, cash=None, exposure=None):
+        runs = [(plan, str(path), *(fault or [""])) for plan, path, *fault in runs]
+        return rehearsal.rehearse(runs, series, unique, cash, exposure)
 
+    run.gate_steps = lambda: rehearsal.gate_steps(series)
     return run
 
 
-def sent(journal):
-    """The journal's (symbol, action, outcome) for each answer."""
+def sent(journal, detail=False):
+    """The journal's (symbol, action, outcome[, detail]) for each answer."""
     lines = [json.loads(line) for line in Path(journal).read_text().splitlines()[1:]]
-    return [(e["symbol"], e["action"], e["outcome"]) for e in lines if e["outcome"] in ("accepted", "rejected")]
+    answers = [e for e in lines if e["outcome"] in ("accepted", "rejected")]
+    return [(e["symbol"], e["action"], e["outcome"], *([e.get("detail", "")] if detail else [])) for e in answers]
 
 
 def prices(journal):
@@ -144,7 +145,9 @@ def test_ctrl_c_leaves_anothers_order_and_reports_it(rehearse, tmp_path):
         "clean",
         [(A, 2)],
     )
-    assert sent(journal) == [(B, "place", "accepted"), (A, "place", "rejected"), (B, "cancel", "accepted")]
+    answers = sent(journal)
+    assert (answers[0], answers[-1]) == ((B, "place", "accepted"), (B, "cancel", "accepted"))
+    assert all(outcome == "rejected" for symbol, _, outcome in answers if symbol == A)
     assert 90.25 in prices(journal)
 
 
@@ -165,8 +168,10 @@ def test_an_order_outlives_its_day_only_where_its_reference_is_unique(rehearse, 
     plan = Plan({2: rest, 4: lambda ctx: ctx.target(A, 0), 6: stop})
     (result,) = rehearse((plan, tmp_path / "unique.jsonl"), unique=True)
     assert (result["ending"], sent(tmp_path / "unique.jsonl")[1:]) == ("clean", [(A, "cancel", "accepted")])
-    with pytest.raises(RuntimeError, match=f"not every order could be withdrawn; resting: buy 1 {A}"):
+    with pytest.raises(RuntimeError, match=f"did not end cleanly.*resting: buy 1 {A}"):
         rehearse((plan, tmp_path / "daily.jsonl"))
+    cancels = [answer for answer in sent(tmp_path / "daily.jsonl", True) if answer[1] == "cancel"]
+    assert cancels and all(detail.startswith("not sent") for *_, detail in cancels)
 
 
 def test_a_run_with_cash_goes_on_with_its_balance(rehearse, tmp_path):
@@ -179,6 +184,26 @@ def test_a_run_with_cash_goes_on_with_its_balance(rehearse, tmp_path):
         cash="1000",
     )
     assert (first["refused"], second["refused"], fresh["refused"]) == (0, 1, 0)
+    assert 1000 - 3 * 110 <= first["cash"] == second["cash"] < 1000 and fresh["cash"] < 1000 - 7 * 100
+
+
+def test_another_order_outside_the_run_counts_to_its_exposure(rehearse, tmp_path):
+    """C's resting 20 at 50 and B's 1 at 110 pass 1050 together."""
+    journal = tmp_path / "run.jsonl"
+    plan = Plan({3: lambda ctx: ctx.buy(B, 1, limit=110), 5: stop})
+    (result,) = rehearse((plan, journal, "outside"), exposure="1050")
+    assert (result["ending"], result["refused"], (B, "place", "accepted") in sent(journal)) == ("clean", 1, False)
+
+
+def test_a_duplicated_reference_does_not_offset_a_refused_cancel(rehearse, tmp_path):
+    """At the stop the broker refuses A's cancel, and C's order is listed twice."""
+    plan = Plan({3: rest, 5: stop})
+    with pytest.raises(RuntimeError, match="did not end cleanly"):
+        rehearse((plan, tmp_path / "run.jsonl", "outside duplicate refused cancel"))
+
+
+def test_the_gate_holds_a_symbol_while_a_refused_cancel_is_listed(rehearse):
+    assert rehearse.gate_steps() == [True] * 9
 
 
 def test_a_target_is_priced_off_its_last_close(tmp_path):
@@ -245,20 +270,24 @@ def test_a_login_is_stored_first_and_its_values_never_shown(stored, monkeypatch,
     assert all("planted" not in shown(error.value) for error in (caught, later, wrong, failed))
 
 
-def test_one_run_at_a_time_takes_any_journal(stored, tmp_path):
+def test_one_run_at_a_time_takes_any_journal(stored, monkeypatch, tmp_path):
+    """The lock is in the home the account database names, whatever HOME and XDG_STATE_HOME say."""
     import fcntl
+    import pwd
 
     stored.update({"kis/demo": KIS_DEMO, "kis/real": KIS_REAL})
     with pytest.raises(ValueError, match="journal"):
         start("kis", tmp_path)
-    (lock,) = (tmp_path / "XDG_STATE_HOME/pyatl").glob("kis-demo.lock")
+    lock = Path(pwd.getpwuid(os.geteuid()).pw_dir) / ".local/state/pyatl/kis-demo.lock"
     with lock.open() as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         for journal in (tmp_path, tmp_path / "XDG_STATE_HOME"):
+            monkeypatch.setenv("HOME", str(journal))
+            monkeypatch.setenv("XDG_STATE_HOME", str(journal))
             with pytest.raises(RuntimeError, match="another pyatl run trades at kis-demo"):
                 start("kis", journal)
     tokens = tmp_path / "XDG_CACHE_HOME/cmdatl/tokens"
-    assert [folder.stat().st_mode & 0o777 for folder in (tokens, lock.parent)] == [0o700] * 2
+    assert [folder.stat().st_mode & 0o777 for folder in (tokens, tokens.parent, lock.parent)] == [0o700] * 3
 
 
 def test_the_account_is_in_the_journals_scope(stored, tmp_path):

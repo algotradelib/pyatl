@@ -18,7 +18,8 @@ inline nb::dict to_dict(TradeResult r) {
   nb::dict d;
   d["ending"] = r.ending;
   d["refused"] = r.refused;
-  d["fills"] = d["orders"] = d["cash"] = d["positions"] = nb::none();
+  d["fills"] = d["orders"] = d["positions"] = nb::none();
+  d["cash"] = nb::cast(r.cash);
   if (r.market_read) {
     nb::dict fills;
     fills["time"] = array(std::move(r.fill_time));
@@ -38,7 +39,6 @@ inline nb::dict to_dict(TradeResult r) {
     orders["quantity"] = array(std::move(r.order_quantity));
     orders["status"] = nb::cast(r.order_status);
     d["orders"] = orders;
-    d["cash"] = r.cash;
     nb::dict positions;
     for (const auto& [symbol, quantity] : r.positions) {
       positions[symbol.c_str()] = quantity;

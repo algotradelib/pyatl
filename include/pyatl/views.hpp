@@ -169,7 +169,8 @@ private:
       throw std::invalid_argument("limit is a finite price above 0");
     }
     const auto& rule = instrument != nullptr ? instrument->price_rule_ : market::price_rule();
-    std::uint8_t scale = market::price_scale;
+    // A grid without bands takes 8 places, as atls's free prices.
+    std::uint8_t scale = instrument != nullptr && rule.bands_.empty() ? 8 : market::price_scale;
     for (std::size_t i = 0; instrument != nullptr && i < rule.bands_.size(); ++i) {
       const auto& band = rule.bands_[i];
       scale =

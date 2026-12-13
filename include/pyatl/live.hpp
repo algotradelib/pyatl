@@ -54,7 +54,7 @@ struct TradeResult {
   std::vector<std::string> fill_symbol, fill_side, fill_order_id;
   std::vector<double> order_quantity, fill_quantity, fill_price, fill_commission, fill_tax;
   std::size_t refused{0};
-  double cash{0};
+  std::optional<double> cash; // a broker's only with a run budget
   std::vector<std::pair<std::string, double>> positions;
   std::vector<OpenOrder> open_orders;
 };
@@ -420,34 +420,78 @@ inline TradeResult trade_result_of(const atl::mock::Market& market, std::string 
   return out;
 }
 
+/** How `trade_live` ended. */
+struct LiveEnd {
+  std::string ending;
+  std::size_t refused{0};
+  std::optional<double> cash; // a budgeted run's, as last booked
+};
+
 /**
- * Runs `live::trade` with the GIL released, which withdraws the run's orders at a stop and confirms them.
+ * Takes `live::trade`'s steps with the GIL released: a stop withdraws the run's orders, and the run confirms them.
+ * @param others Called with the runner at the stop: how many cancels were refused as another's.
  * @param left Text for an unclean ending's message: what the run left.
- * @return The ending and the refusals. @throws What the strategy raised, or for an unclean ending.
+ * @throws What the strategy raised, or for an unclean ending.
  */
-template <class Session, class Market, class Clock, class Rests, class Left>
-std::pair<std::string, std::size_t> trade_live(
+template <class Session, class Market, class Clock, class Others, class Rests, class Left>
+LiveEnd trade_live(
   Handlers& handlers, Failure& failure, TargetPricing& pricing, TimePoint first_trading_end, Session& session,
   Market& market, atl::runner::FileJournal& journal, const atl::live::RunSettings& run, atl::runner::StopSource& stop,
-  Clock clock, Rests nothing_rests, const std::string& what, Left left
+  Clock clock, Others others, Rests nothing_rests, const std::string& what, Left left
 ) {
-  std::string ending, unclean;
-  std::size_t refused = 0;
+  LiveEnd out;
+  std::string unclean;
   {
     nb::gil_scoped_release released;
-    const auto trade_with = [&](auto adapter) {
-      return atl::live::trade(session, market, journal, std::move(adapter), run, stop, std::move(clock), nothing_rests);
+    const auto steps = [&](auto adapter) {
+      atl::live::LiveRun<decltype(adapter), Session, Market, atl::runner::FileJournal, Clock> live(
+        session, market, journal, std::move(adapter), run, clock
+      );
+      auto& runner = live.bound_runner();
+      const auto taken = [&] {
+        if (const auto cash = runner.run_cash()) {
+          out.cash = to_double(cash->amount_);
+        }
+        return live.take_result();
+      };
+      if (!live.recover()) {
+        return taken();
+      }
+      for (const auto& id : run.universe_) {
+        auto reference = market.instrument(id);
+        if (!reference) {
+          atl::live::RunResult unread;
+          unread.end_ = atl::live::RunEnd::REFERENCE_UNREADABLE;
+          unread.detail_ = "reference data for " + id.symbol_ + ": " + reference.error().message_;
+          return unread;
+        }
+        if (!live.set_reference(id, std::move(reference.value()))) {
+          return taken();
+        }
+      }
+      auto source = live.source();
+      auto loop = live.loop(source);
+      live.run(loop, stop);
+      const auto refused_as_others = [&] {
+        return others(runner);
+      };
+      if (live.ending(refused_as_others)) {
+        live.close();
+        live.confirm(source, nothing_rests);
+        live.final_ending(nothing_rests);
+      }
+      return taken();
     };
     try {
       const auto result = handlers.takes_bar() ?
-        trade_with(LiveOnBar{{PyOnBar{{&handlers}}, &failure, &pricing, first_trading_end}}) :
-        trade_with(LiveOnBars{{PyOnBars{{&handlers}}, &failure, &pricing, first_trading_end}});
-      ending = ending_text(result);
+        steps(LiveOnBar{{PyOnBar{{&handlers}}, &failure, &pricing, first_trading_end}}) :
+        steps(LiveOnBars{{PyOnBars{{&handlers}}, &failure, &pricing, first_trading_end}});
+      out.ending = ending_text(result);
       if (const auto& report = result.report_) {
-        refused = refused_in(*report);
+        out.refused = refused_in(*report);
       }
       if (result.end_ != atl::live::RunEnd::CLEAN) {
-        unclean = ending;
+        unclean = out.ending;
       }
     } catch (const std::exception& error) {
       unclean = error.what();
@@ -464,7 +508,8 @@ std::pair<std::string, std::size_t> trade_live(
   if (!unclean.empty()) {
     throw std::runtime_error(unclean);
   }
-  return {ending, refused + pricing.refused()};
+  out.refused += pricing.refused();
+  return out;
 }
 
 /** Trades daily bars on a new mock market until they end. Call it with the GIL held; the run releases it. */
@@ -533,9 +578,12 @@ inline TradeResult trade(
 
   atl::runner::StopSource stop;
   Failure failure(stop, false);
-  auto [ending, refused] = trade_live(
+  auto ended = trade_live(
     handlers, failure, pricing, market_settings.start_, session, session, journal, run, stop,
     TradeClock(mock, ends.back(), failure),
+    [](const auto&) {
+      return std::size_t{0};
+    },
     [&mock] {
       return mock.working_orders().orders_.empty();
     },
@@ -544,7 +592,7 @@ inline TradeResult trade(
       return " (journal: " + journal_path + ")";
     }
   );
-  return trade_result_of(mock, std::move(ending), refused);
+  return trade_result_of(mock, std::move(ended.ending), ended.refused);
 }
 
 } // namespace pyatl

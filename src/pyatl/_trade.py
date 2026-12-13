@@ -33,7 +33,7 @@ class TradeResult:
         How many orders were refused by the run's checks or the broker, such as a buy above the cash left, or a target
         `limit_offset` could not price. An order asked for again at the next bar counts again.
     cash : float or None
-        The account's cash at the end, KRW. None at a broker.
+        The account's cash at the end, KRW. At a broker, with `cash=`, the run's cash as last booked; else None.
     positions : dict of str to float, or None
         Shares held at the end, by symbol; a symbol not held is left out. None at a broker.
     open_orders : list of dict
@@ -87,7 +87,7 @@ def trade(
     ----------
     strategy : object
         As for `backtest()`. Its targets and orders are sent once the handler has returned. `ctx.cash()` is what may
-        still be spent, and None in `on_start`.
+        still be spent, and None in `on_start`; at a broker that states no buying power, None on every bar.
     data : mapping of str to frame, or list of str
         On the mock, symbol to daily bars, as `backtest()` takes them. At a broker, the symbols.
     journal : str or path
@@ -103,7 +103,7 @@ def trade(
     warmup : int
         How many periods the strategy is shown first, as history: its targets and orders on them are not sent.
     interval : str
-        "1d" on the mock; an intraday interval at a broker, such as "1m".
+        "1d" on the mock. A run at a broker needs an intraday interval, such as "1m".
     stamp, slippage_ticks, scale
         As for `backtest()`; the mock only.
     cash, commission, min_commission, sell_tax
@@ -132,12 +132,13 @@ def trade(
 
     Notes
     -----
-    If a handler raises, the run's open orders are withdrawn and the exception is raised; so is Ctrl-C on the mock. At a
-    broker Ctrl-C is the normal stop: the run's open orders are withdrawn and the result returned. Python delivers
-    Ctrl-C to the main thread only.
+    If a handler raises, or on Ctrl-C, the run's open orders are withdrawn and no handler is called again, `on_stop`
+    included; the exception is raised, but at a broker Ctrl-C is the normal stop and the result is returned. Python
+    delivers Ctrl-C to the main thread only.
 
     An order refused by the run's checks or the broker, such as a buy above the cash left, is counted in `refused`. So
-    is a target, `buy` or `sell` in `on_stop`: the run is already stopping, and it is not sent.
+    is a target, `buy` or `sell` in `on_stop` when the mock's data ends: the run is already stopping, and it is not
+    sent.
 
     One order per symbol is sent until it is accounted for. A target waits for that; a `buy` or `sell` is dropped, as is
     one in `on_start`, and is not counted in `refused`. `target(symbol, 0)` sells the whole holding, fractions included.
@@ -147,11 +148,12 @@ def trade(
     - Only a bar that ends after the start may trade; ask for orders in a bar handler, not in `on_start`.
     - Any order resting on the symbols refuses the start, one of an earlier run too: cancel it by hand.
       The run may cancel only the orders the broker acknowledged to it: for the run's life where the broker never
-      gives an order's number to another, else for that market day; one it may no longer cancel makes the stop raise.
-      Another's order is never cancelled: it, and an order whose cancel failed, keeps the run from placing on that
-      symbol until the broker no longer lists it.
+      gives an order's number to another, else only one both sent and acknowledged on the market day it is
+      cancelled on; one it may no longer cancel makes the stop raise. Another's order is never cancelled: it, and an
+      order whose cancel was refused or failed, keeps the run from placing on that symbol while the broker lists it.
     - The run sees only listed orders, so its symbols are its alone: no order by hand, by cmdatl or in an app on them
       meanwhile. One pyatl run trades at a broker and environment on a computer at a time.
+    - With `cash=`, an order shown "accepted" may still need booking on the same journal, even when no order is open.
     - Not available on Windows.
     """
     mock_only = {"stamp": stamp, "slippage_ticks": slippage_ticks, "scale": scale}

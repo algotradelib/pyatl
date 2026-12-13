@@ -9,6 +9,7 @@
 #include <nanobind/nanobind.h>
 
 #include <fcntl.h>
+#include <pwd.h>
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -27,7 +28,6 @@
 #include <ratio>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -92,31 +92,55 @@ inline atl::strategy::RiskLimits limits_of(const BrokerRun& asked, bool states_b
   return limits;
 }
 
-/** @brief `$variable/name`, or `~/otherwise/name` without it, made with its missing parents for this user alone. */
+/** @brief `folder`, its missing parts made for this user alone. @throws std::runtime_error unless it is theirs alone. */
+inline std::string private_folder(const std::filesystem::path& folder) {
+  std::filesystem::path made;
+  for (const auto& part : folder.lexically_normal()) {
+    made /= part;
+    if (::mkdir(made.c_str(), 0700) != 0 && errno != EEXIST) {
+      throw std::runtime_error("the folder " + made.string() + " could not be made");
+    }
+  }
+  struct stat found{};
+  if (
+    ::lstat(made.c_str(), &found) != 0 || !S_ISDIR(found.st_mode) || found.st_uid != ::geteuid() ||
+    (found.st_mode & 077) != 0
+  ) {
+    throw std::runtime_error("the folder " + made.string() + " is not a folder of yours alone");
+  }
+  return made.string();
+}
+
+/** @brief `$variable/name`, or `$HOME/otherwise/name` without it, as cmdatl names its folders. */
 inline std::string private_folder(const char* variable, const char* otherwise, const char* name) {
   const char* base = std::getenv(variable);
   const char* home = std::getenv("HOME");
-  const bool set = base != nullptr && *base == '/';
-  if (!set && (home == nullptr || *home != '/')) {
+  if (base != nullptr && *base == '/') {
+    return private_folder(std::filesystem::path(base) / name);
+  }
+  if (home == nullptr || *home != '/') {
     throw std::runtime_error(std::string("set HOME or ") + variable + " to an absolute path");
   }
-  const auto folder =
-    ((set ? std::filesystem::path(base) : std::filesystem::path(home) / otherwise) / name).lexically_normal();
-  std::error_code failed;
-  std::filesystem::create_directories(folder, failed);
-  std::filesystem::permissions(folder, std::filesystem::perms::owner_all, failed);
-  struct stat found{};
-  if (failed || ::lstat(folder.c_str(), &found) != 0 || found.st_uid != ::geteuid() || (found.st_mode & 077) != 0) {
-    throw std::runtime_error("the folder " + folder.string() + " could not be made yours alone");
-  }
-  return folder.string();
+  return private_folder(std::filesystem::path(home) / otherwise / name);
 }
 
-/** @brief Held by one run at a time; the file stays. @throws std::runtime_error at once if another run holds it. */
+/**
+ * @brief Held by one run at a time, in the folder the account database names for this user; the file stays.
+ * @throws std::runtime_error at once if another run holds it.
+ */
 class RunLock {
 public:
   explicit RunLock(const std::string& name) {
-    const auto path = private_folder("XDG_STATE_HOME", ".local/state", "pyatl") + "/" + name + ".lock";
+    passwd entry{};
+    passwd* user = nullptr;
+    std::vector<char> text(16384);
+    if (
+      ::getpwuid_r(::geteuid(), &entry, text.data(), text.size(), &user) != 0 || user == nullptr ||
+      user->pw_dir == nullptr || user->pw_dir[0] != '/'
+    ) {
+      throw std::runtime_error("the account database names no absolute home folder for this user");
+    }
+    const auto path = private_folder(std::filesystem::path(user->pw_dir) / ".local/state/pyatl") + "/" + name + ".lock";
     file_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
     if (file_ < 0 || ::flock(file_, LOCK_EX | LOCK_NB) != 0) {
       const int why = errno;
@@ -146,9 +170,9 @@ private:
  * @brief The run's only way to place or cancel.
  *
  * An order is the run's own while the broker's acknowledgement of its reference to this process lasts: for the process
- * where references are unique, else for the market day on which it was sent and acknowledged; two listed rows under one
- * reference are neither's. The run sees only its own orders. Nothing is placed after `close`, nor on a symbol where
- * another order rests, or after a refused cancel there, until a listing clears it.
+ * where references are unique, else for the market day on which it was both sent and acknowledged; two listed rows under
+ * one reference are neither's. Nothing is placed after `close`, nor on a symbol where another order rests, nor on one
+ * whose cancel was refused or failed while a listing still shows that order.
  */
 template <class Session, class Clock>
 class Gate {
@@ -160,29 +184,41 @@ public:
   using Row = typename decltype(std::declval<Session&>().working_orders().value().orders_)::value_type;
   static_assert(Caps::has_working_orders, "the gate holds symbols from the broker's working orders");
 
-  Gate(Session& session, RunFacts facts, const Clock& clock) : session_(&session), facts_(facts), clock_(&clock) {}
+  Gate(Session& session, RunFacts facts, const Clock& clock, const atl::runner::StopSource& stop)
+  : session_(&session), facts_(facts), clock_(&clock), stop_(&stop) {}
 
   auto place(atl::OrderRequest order) {
     using Answer = decltype(session_->place(order));
-    if (closed_ || std::find(held_.begin(), held_.end(), order.instrument_) != held_.end()) {
-      return Answer(refusal("not sent: the run has ended, or another order rests on this symbol"));
+    if (closed_ || held(order.instrument_)) {
+      return Answer(refusal("not sent: the run has ended, or this symbol is held"));
     }
     const auto asked = today();
+    const auto instrument = order.instrument_;
     auto answer = session_->place(std::move(order));
-    if (answer && !answer.value().ref_.primary_.empty() && (facts_.unique_references || asked == today())) {
-      acknowledged_.emplace_back(answer.value().ref_, asked);
+    if (answer && !answer.value().ref_.primary_.empty()) {
+      acknowledged_.push_back({answer.value().ref_, instrument, asked, facts_.unique_references || asked == today()});
     }
     return answer;
   }
 
   auto cancel(const Ref& ref, const atl::AmendInstruction& instruction) {
     using Answer = decltype(session_->cancel(ref, instruction));
-    auto answer = owns(ref) ?
-      session_->cancel(ref, instruction) :
-      Answer(refusal("not sent: the order is not this run's own; cancel it yourself"));
-    for (const auto& row : listed_) {
-      if (!answer && row.ref_ == ref) {
-        held_.push_back(row.order_.instrument_);
+    const bool own = owns(ref);
+    auto answer =
+      own ? session_->cancel(ref, instruction) : Answer(refusal("not sent: the order is not this run's own"));
+    if (!answer) {
+      if (!own && stop_->requested()) {
+        refused_at_stop_.push_back(ref);
+      }
+      for (const auto& ack : acknowledged_) {
+        if (ack.ref == ref) {
+          failed_.emplace_back(ref, ack.instrument);
+        }
+      }
+      for (const auto& row : listed_) {
+        if (row.ref_ == ref) {
+          failed_.emplace_back(ref, row.order_.instrument_);
+        }
       }
     }
     return answer;
@@ -199,8 +235,25 @@ public:
       return row.ref_ == ref;
     });
     const auto day = today();
-    return rows <= 1 && std::any_of(acknowledged_.begin(), acknowledged_.end(), [&](const auto& ack) {
-      return ack.first == ref && (facts_.unique_references || ack.second == day);
+    return rows <= 1 && std::any_of(acknowledged_.begin(), acknowledged_.end(), [&](const Ack& ack) {
+      return ack.ref == ref && ack.proved && (facts_.unique_references || ack.day == day);
+    });
+  }
+
+  /** @brief Whether a listed order was ever acknowledged to this run, its own or no longer provably so. */
+  bool lists_its_own() const {
+    return std::any_of(listed_.begin(), listed_.end(), [this](const Row& row) {
+      return acknowledged(row.ref_);
+    });
+  }
+
+  /** @brief The cancels refused at the stop as another's, but for any `obligations` name. */
+  template <class Obligations>
+  std::size_t others(const Obligations& obligations) const {
+    return std::count_if(refused_at_stop_.begin(), refused_at_stop_.end(), [&](const Ref& ref) {
+      return !acknowledged(ref) && std::none_of(obligations.begin(), obligations.end(), [&](const auto& owed) {
+        return owed.order_id_ == ref.primary_;
+      });
     });
   }
 
@@ -221,32 +274,52 @@ public:
   auto order_history(const atl::OrderHistoryQuery& query) {
     return session_->order_history(query);
   }
-  /** @brief The run's own orders; the others hold their symbols. */
   auto working_orders() {
     auto answer = session_->working_orders();
     if (answer) {
-      auto& rows = answer.value().orders_;
-      listed_ = rows;
+      listed_ = answer.value().orders_;
       held_.clear();
       for (const auto& row : listed_) {
         if (!owns(row.ref_)) {
           held_.push_back(row.order_.instrument_);
         }
       }
-      rows.erase(
+      failed_.erase(
         std::remove_if(
-          rows.begin(), rows.end(),
-          [this](const Row& row) {
-            return !owns(row.ref_);
+          failed_.begin(), failed_.end(),
+          [this](const auto& failed) {
+            return std::none_of(listed_.begin(), listed_.end(), [&](const Row& row) {
+              return row.ref_ == failed.first;
+            });
           }
         ),
-        rows.end()
+        failed_.end()
       );
     }
     return answer;
   }
 
 private:
+  struct Ack {
+    Ref ref;
+    atl::InstrumentId instrument;
+    long long day; // the market day it was sent on
+    bool proved; // acknowledged on that day too, or references are unique
+  };
+
+  bool held(const atl::InstrumentId& instrument) const {
+    return std::find(held_.begin(), held_.end(), instrument) != held_.end() ||
+      std::any_of(failed_.begin(), failed_.end(), [&](const auto& failed) {
+        return failed.second == instrument;
+      });
+  }
+
+  bool acknowledged(const Ref& ref) const {
+    return std::any_of(acknowledged_.begin(), acknowledged_.end(), [&](const Ack& ack) {
+      return ack.ref == ref;
+    });
+  }
+
   long long today() const {
     using Days = std::chrono::duration<long long, std::ratio<86400>>;
     return std::chrono::floor<Days>(clock_->now().time_since_epoch() + facts_.utc_offset).count();
@@ -263,9 +336,12 @@ private:
   Session* session_;
   RunFacts facts_;
   const Clock* clock_;
-  std::vector<std::pair<Ref, long long>> acknowledged_; // with the market day it was sent on
+  const atl::runner::StopSource* stop_;
+  std::vector<Ack> acknowledged_;
   std::vector<Row> listed_;
   std::vector<atl::InstrumentId> held_; // no placement on these until the next listing
+  std::vector<std::pair<Ref, atl::InstrumentId>> failed_; // refused or failed cancels, while listed
+  std::vector<Ref> refused_at_stop_;
   bool closed_{false};
 };
 
@@ -328,14 +404,15 @@ TradeResult run_steps(
   if (!journal.open()) {
     throw std::invalid_argument(journal.rejection());
   }
-  // Read under the journal's lock: a run whose ledger it holds goes on with its own balance.
+  // Read under the journal's lock: a run it opened goes on with its own balance (`RunLedger::fold`'s test).
   const auto& entries = journal.replay().entries_;
   if (settings.limits_.run_budget_) {
     settings.opening_.emplace().resume_ = std::any_of(entries.begin(), entries.end(), [](const auto& entry) {
-      return entry.action_ == atl::runner::JournalAction::LEDGER;
+      return entry.action_ == atl::runner::JournalAction::LEDGER && entry.run_ &&
+        entry.run_->kind_ == atl::runner::RunRecordKind::OPEN;
     });
   }
-  Gate<Session, decltype(clock)> gate(session, facts, clock);
+  Gate<Session, decltype(clock)> gate(session, facts, clock, stop);
   const auto on_symbols = [&] {
     std::vector<OpenOrder> found;
     for (const auto& row : gate.listed()) {
@@ -358,12 +435,13 @@ TradeResult run_steps(
     );
   }
 
-  TradeResult out;
-  std::tie(out.ending, out.refused) = trade_live(
+  auto ended = trade_live(
     handlers, failure, pricing, first_trading_end, gate, market, journal, settings, stop, clock,
+    [&gate](const auto& runner) {
+      return gate.others(runner.obligations());
+    },
     [&gate] {
-      const auto own = gate.working_orders();
-      return own && own.value().orders_.empty();
+      return gate.working_orders() && !gate.lists_its_own();
     },
     "the run",
     [&] {
@@ -375,6 +453,10 @@ TradeResult run_steps(
       return text + " (journal: " + journal_path + ")";
     }
   );
+  TradeResult out;
+  out.ending = std::move(ended.ending);
+  out.refused = ended.refused;
+  out.cash = ended.cash;
   out.open_orders = on_symbols(); // the run's own are gone
   return out;
 }
