@@ -36,7 +36,7 @@ A run at a broker needs an intraday `interval`, such as "1m".
 `env` is "demo" where the broker has one.
 A broker without a demo trades real money, and only with `env="real"` written out.
 `limit_offset` sends each target as a limit that far from the last close; without it a target is a market order.
-`fills`, `orders` and `positions` are None at a broker, and so is `cash` but in a run with `cash=`; `open_orders` lists the others' orders left on the symbols.
+`fills`, `orders` and `positions` are None at a broker, and `cash` too unless the run has `cash=`; `open_orders` lists the others' orders left on the symbols.
 
 ## What every run does
 
