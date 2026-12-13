@@ -17,47 +17,39 @@ from ._backtest import _decimal, _series, _settings
 class TradeResult:
     """What one run left.
 
-    `fills` and `orders` are dicts of columns. Times are ns since the epoch (UTC), on the mock market's clock for a
-    mock run.
+    `fills` and `orders` are dicts of columns. Times are ns since the epoch (UTC), on the mock market's clock.
 
     Attributes
     ----------
     ending : str
-        "clean" on the mock, every order filled or withdrawn; "stopped" at a broker, the open orders left there.
-        Any other ending raises.
+        How the run ended: "clean", every order of the run's filled or withdrawn. Any other ending raises.
     fills : dict of str to array, or None
         One row per fill: `time`, `symbol`, `side` ("buy" or "sell"), `order_id`, `quantity`, `price` (slippage
-        included), `commission` and `tax`. None at a broker.
-    orders : dict of str to array
-        One row per order: `time`, `symbol`, `side`, `order_id`, `quantity` and `status`. On the mock, the orders it
-        accepted, "filled" or "canceled"; at a broker, the orders this run sent, "accepted", "rejected" or "unknown".
+        included), `commission` and `tax` (KRW). None at a broker.
+    orders : dict of str to array, or None
+        One row per order the mock broker accepted: `time`, `symbol`, `side`, `order_id`, `quantity` and `status`
+        ("filled" or "canceled"). None at a broker.
     refused : int
-        How many orders were refused by the run's checks, the broker, or the stop, such as a buy above the cash left,
-        or a target `limit_offset` could not price. An order asked for again at the next bar counts again.
+        How many orders were refused by the run's checks or the broker, such as a buy above the cash left, or a target
+        `limit_offset` could not price. An order asked for again at the next bar counts again.
     cash : float or None
-        The account's cash at the end. At a broker, the buying power last read, or with `cash=` the run's cash as last
-        booked; None if never read.
+        The account's cash at the end, KRW. None at a broker.
     positions : dict of str to float, or None
-        What is held at the end, by symbol; a symbol not held is left out. At a broker, the run's symbols only, as last
-        read; None if never read.
-    open_orders : list of dict, or None
-        Every order the broker lists on the run's symbols at the end: `time`, `symbol`, `side`, `order_id`,
-        `quantity`, `limit` and `own`, whether the run could cancel it. None if the list could not be read; empty on
-        the mock.
-    unresolved : list of dict
-        The orders that may or may not have reached the broker: `journal_id`, `symbol`, `side` and `quantity`.
+        Shares held at the end, by symbol; a symbol not held is left out. None at a broker.
+    open_orders : list of dict
+        At a broker, the orders not the run's own resting on its symbols at the end, which it left: `symbol`, `side`,
+        `order_id`, `quantity` and `limit`.
     journal : str
         The path of the run's journal.
     """
 
     ending: str
     fills: dict[str, Any] | None
-    orders: dict[str, Any]
+    orders: dict[str, Any] | None
     refused: int
     cash: float | None
     positions: dict[str, float] | None
-    open_orders: list[dict[str, Any]] | None
-    unresolved: list[dict[str, Any]]
+    open_orders: list[dict[str, Any]]
     journal: str
 
 
@@ -88,8 +80,8 @@ def trade(
     On the mock no real order is sent: the market moves through `data` in 15-minute steps without waiting. When the
     data ends, open orders are withdrawn and positions are kept.
 
-    **At a broker this places orders.** It runs until Ctrl-C, then returns; the open orders stay at the broker. The
-    guide's page on brokers says what each one adds.
+    **At a broker this places orders.** It runs until Ctrl-C, then withdraws its open orders and returns once the
+    broker shows them gone. The guide's page on brokers says what each one adds.
 
     Parameters
     ----------
@@ -130,17 +122,18 @@ def trade(
     Returns
     -------
     TradeResult
-        The orders, the cash and positions at the end, the mock's fills and a broker's open orders.
+        The mock's orders, fills, cash and positions at the end; the orders a broker run left.
 
     Raises
     ------
     RuntimeError
-        If the run did not end cleanly, or at a broker if an order rests on one of the symbols at the start.
+        If the run did not end cleanly, such as an order of the run's not shown gone, or at a broker if an order
+        rests on one of the symbols at the start.
 
     Notes
     -----
-    If a handler raises, the run stops and the exception is raised; on the mock, open orders are withdrawn first, and
-    so they are on Ctrl-C. Python delivers Ctrl-C to the main thread only.
+    If a handler raises, the run's open orders are withdrawn and the exception is raised; so is Ctrl-C on the mock.
+    Python delivers Ctrl-C to the main thread only.
 
     An order refused by the run's checks or the broker, such as a buy above the cash left, is counted in `refused`. So
     is a target, `buy` or `sell` in `on_stop`: the run is already stopping, and it is not sent.
@@ -157,8 +150,6 @@ def trade(
       failed, keeps the run from placing on that symbol until the broker no longer lists it.
     - The run sees only listed orders, so its symbols are its alone: no order by hand, by cmdatl or in an app on them
       meanwhile. One pyatl run trades at a broker and environment on a computer at a time.
-    - `cash` is the last booked amount: an order shown "accepted" may still need booking on the same journal, even
-      when no order is open.
     - Not available on Windows.
     """
     mock_only = {"stamp": stamp, "slippage_ticks": slippage_ticks, "scale": scale}
@@ -180,8 +171,7 @@ def trade(
             raise RuntimeError("a run at a broker starts in the main thread, where Python delivers Ctrl-C")
         brokers = _broker_module()
         asked = brokers.BrokerRun()
-        for name, value in exact.items():
-            setattr(asked, name, value)
+        asked.amounts = {name: value for name, value in exact.items() if value is not None}
         asked.broker, asked.env, asked.interval, asked.journal = broker, env, interval, path
         asked.symbols, asked.warmup, asked.max_orders_per_minute = _symbols(data), warmup, max_orders_per_minute
         return TradeResult(**brokers.trade(strategy, asked), journal=path)

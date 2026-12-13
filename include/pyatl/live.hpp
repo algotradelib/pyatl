@@ -15,7 +15,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
-#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -39,43 +38,34 @@ inline constexpr std::chrono::hours SETTLE_WITHIN{24};
 /** How often a wait looks for Ctrl-C, in real time. */
 inline constexpr std::chrono::milliseconds INTERRUPT_EVERY{100};
 
-/** An order resting when a run ended. */
+/** Another's order resting on a run's symbol when it ended. */
 struct OpenOrder {
-  std::optional<std::int64_t> time;
   std::string symbol, side, order_id;
   atl::Decimal64 quantity;
   std::optional<atl::Decimal64> limit;
-  bool own{false}; // the run may cancel it
 };
 
-/** A placement whose outcome is unknown, or that only the user can account for. */
-struct UnresolvedOrder {
-  std::string journal_id, symbol, side;
-  atl::Decimal64 quantity;
-};
-
-/** What a run left, in plain types for the Python side; none where a broker gave nothing. */
+/** What a run left, in plain types for the Python side. */
 struct TradeResult {
   std::string ending;
+  bool market_read{false}; // the orders, fills, cash and positions: the mock market's
   std::vector<std::int64_t> order_time, fill_time;
   std::vector<std::string> order_symbol, order_side, order_id, order_status;
   std::vector<std::string> fill_symbol, fill_side, fill_order_id;
   std::vector<double> order_quantity, fill_quantity, fill_price, fill_commission, fill_tax;
-  bool fills_read{false};
   std::size_t refused{0};
-  std::optional<double> cash;
-  std::optional<std::vector<std::pair<std::string, double>>> positions;
-  std::optional<std::vector<OpenOrder>> open_orders;
-  std::vector<UnresolvedOrder> unresolved;
+  double cash{0};
+  std::vector<std::pair<std::string, double>> positions;
+  std::vector<OpenOrder> open_orders;
 };
 
 /**
- * The first Python exception of a run, which stops it. Use and destroy it with the GIL held, except where noted.
- * With `QUIESCE`, a `KeyboardInterrupt` is the normal stop and not a failure.
+ * The first Python exception of a run, which withdraws it. Use and destroy it with the GIL held, except where noted.
+ * With `interrupt_ends`, a `KeyboardInterrupt` is the normal stop and not a failure.
  */
 class Failure {
 public:
-  Failure(atl::runner::StopSource& stop, atl::runner::StopIntent intent) : stop_(&stop), intent_(intent) {}
+  Failure(atl::runner::StopSource& stop, bool interrupt_ends) : stop_(&stop), interrupt_ends_(interrupt_ends) {}
 
   /** Needs no GIL. */
   bool raised() const noexcept {
@@ -89,28 +79,20 @@ public:
 
   /** Needs no GIL. */
   void request_stop() noexcept {
-    stop_->request(intent_);
+    stop_->request(atl::runner::StopIntent::WITHDRAW);
   }
 
   void keep(nb::python_error&& error) {
     request_stop();
-    if (intent_ == atl::runner::StopIntent::QUIESCE && error.matches(PyExc_KeyboardInterrupt)) {
+    if (interrupt_ends_ && error.matches(PyExc_KeyboardInterrupt)) {
       interrupted_ = true;
     } else if (!error_) {
       error_.emplace(std::move(error));
     }
   }
 
-  /** @param halted Whether the runner has halted itself, which then stops the run; needs no GIL. */
-  void watch(std::function<bool()> halted) {
-    halted_ = std::move(halted);
-  }
-
   /** Runs Python's signal handlers and keeps what they raise; takes the GIL itself. */
   void check_signals() {
-    if (halted_ && halted_()) {
-      request_stop();
-    }
     nb::gil_scoped_acquire gil;
     if (PyErr_CheckSignals() != 0) {
       keep(nb::python_error());
@@ -130,10 +112,9 @@ public:
 
 private:
   atl::runner::StopSource* stop_;
-  atl::runner::StopIntent intent_;
+  bool interrupt_ends_;
   std::optional<nb::python_error> error_;
   bool interrupted_{false};
-  std::function<bool()> halted_;
 };
 
 /** Prices each target as a limit `offset` from its symbol's last close, on the instrument's grid, as atls does. */
@@ -250,17 +231,12 @@ struct LiveLifecycle {
   Failure* failure;
   TargetPricing* pricing;
   TimePoint first_trading_end;
-  bool start_sends{true}; // whether what `on_start` asks for is sent
 
   template <class Ctx>
   void on_start(Ctx& ctx) {
-    call(
-      ctx,
-      [&](auto& deferred) {
-        adapter.on_start(deferred);
-      },
-      start_sends
-    );
+    call(ctx, [&](auto& deferred) {
+      adapter.on_start(deferred);
+    });
   }
 
   template <class Ctx>
@@ -273,7 +249,7 @@ struct LiveLifecycle {
 protected:
   template <class Ctx, class Handler>
   void call(Ctx& ctx, Handler handler, bool sends = true) {
-    if (failure->raised()) {
+    if (failure->raised() || failure->interrupted()) {
       return;
     }
     nb::gil_scoped_acquire gil;
@@ -305,9 +281,6 @@ protected:
 struct LiveOnBar : LiveLifecycle<PyOnBar> {
   template <class Ctx>
   void on_bar(Ctx& ctx, const atl::strategy::BarEvent& event) {
-    if (failure->interrupted()) {
-      return;
-    }
     pricing->saw(event);
     const auto handler = [&](auto& deferred) {
       adapter.on_bar(deferred, event);
@@ -319,9 +292,6 @@ struct LiveOnBar : LiveLifecycle<PyOnBar> {
 struct LiveOnBars : LiveLifecycle<PyOnBars> {
   template <class Ctx>
   void on_bars(Ctx& ctx, const atl::strategy::BarSlice& slice) {
-    if (failure->interrupted()) {
-      return;
-    }
     for (const auto& bar : slice.bars_) {
       pricing->saw(bar);
     }
@@ -417,9 +387,7 @@ inline TradeResult trade_result_of(const atl::mock::Market& market, std::string 
   TradeResult out;
   out.ending = std::move(ending);
   out.refused = refused;
-  out.fills_read = true;
-  out.open_orders.emplace();
-  out.positions.emplace();
+  out.market_read = true;
   for (const auto& order : market.order_history({}).orders_) {
     const std::string side = side_text(order.side_);
     out.order_time.push_back(to_ns(*order.ordered_at_));
@@ -447,9 +415,56 @@ inline TradeResult trade_result_of(const atl::mock::Market& market, std::string 
     throw std::runtime_error("the final positions could not be read: " + holdings.error().message_);
   }
   for (const auto& row : holdings.value().positions_) {
-    out.positions->emplace_back(row.instrument_.symbol_, to_double(row.quantity_));
+    out.positions.emplace_back(row.instrument_.symbol_, to_double(row.quantity_));
   }
   return out;
+}
+
+/**
+ * Runs `live::trade` with the GIL released, which withdraws the run's orders at a stop and confirms them.
+ * @param left Text for an unclean ending's message: what the run left.
+ * @return The ending and the refusals. @throws What the strategy raised, or for an unclean ending.
+ */
+template <class Session, class Market, class Clock, class Rests, class Left>
+std::pair<std::string, std::size_t> trade_live(
+  Handlers& handlers, Failure& failure, TargetPricing& pricing, TimePoint first_trading_end, Session& session,
+  Market& market, atl::runner::FileJournal& journal, const atl::live::RunSettings& run, atl::runner::StopSource& stop,
+  Clock clock, Rests nothing_rests, const std::string& what, Left left
+) {
+  std::string ending, unclean;
+  std::size_t refused = 0;
+  {
+    nb::gil_scoped_release released;
+    const auto trade_with = [&](auto adapter) {
+      return atl::live::trade(session, market, journal, std::move(adapter), run, stop, std::move(clock), nothing_rests);
+    };
+    try {
+      const auto result = handlers.takes_bar() ?
+        trade_with(LiveOnBar{{PyOnBar{{&handlers}}, &failure, &pricing, first_trading_end}}) :
+        trade_with(LiveOnBars{{PyOnBars{{&handlers}}, &failure, &pricing, first_trading_end}});
+      ending = ending_text(result);
+      if (const auto& report = result.report_) {
+        refused = refused_in(*report);
+      }
+      if (result.end_ != atl::live::RunEnd::CLEAN) {
+        unclean = ending;
+      }
+    } catch (const std::exception& error) {
+      unclean = error.what();
+    } catch (...) {
+      unclean = "an unknown error";
+    }
+  }
+  if (!unclean.empty()) {
+    unclean = what + " did not end cleanly: " + unclean + left();
+  }
+  if (failure.raised()) {
+    failure.raise(unclean);
+  }
+  if (!unclean.empty()) {
+    throw std::runtime_error(unclean);
+  }
+  return {ending, refused + pricing.refused()};
 }
 
 /** Trades daily bars on a new mock market until they end. Call it with the GIL held; the run releases it. */
@@ -517,45 +532,19 @@ inline TradeResult trade(
   }
 
   atl::runner::StopSource stop;
-  Failure failure(stop, atl::runner::StopIntent::WITHDRAW);
-  std::string ending, unclean;
-  std::size_t refused = 0;
-  {
-    nb::gil_scoped_release released;
-    const auto trade_with = [&](auto adapter) {
-      return atl::live::trade(
-        session, session, journal, std::move(adapter), run, stop, TradeClock(mock, ends.back(), failure), [&mock] {
-          return mock.working_orders().orders_.empty();
-        }
-      );
-    };
-    try {
-      const auto result = handlers.takes_bar() ?
-        trade_with(LiveOnBar{{PyOnBar{{&handlers}}, &failure, &pricing, market_settings.start_}}) :
-        trade_with(LiveOnBars{{PyOnBars{{&handlers}}, &failure, &pricing, market_settings.start_}});
-      ending = ending_text(result);
-      if (const auto& report = result.report_) {
-        refused = refused_in(*report);
-      }
-      if (result.end_ != atl::live::RunEnd::CLEAN) {
-        unclean = ending;
-      }
-    } catch (const std::exception& error) {
-      unclean = error.what();
-    } catch (...) {
-      unclean = "an unknown error";
+  Failure failure(stop, false);
+  auto [ending, refused] = trade_live(
+    handlers, failure, pricing, market_settings.start_, session, session, journal, run, stop,
+    TradeClock(mock, ends.back(), failure),
+    [&mock] {
+      return mock.working_orders().orders_.empty();
+    },
+    "the mock run",
+    [&journal_path] {
+      return " (journal: " + journal_path + ")";
     }
-  }
-  if (!unclean.empty()) {
-    unclean = "the mock run did not end cleanly: " + unclean + " (journal: " + journal_path + ")";
-  }
-  if (failure.raised()) {
-    failure.raise(unclean);
-  }
-  if (!unclean.empty()) {
-    throw std::runtime_error(unclean);
-  }
-  return trade_result_of(mock, std::move(ending), refused + pricing.refused());
+  );
+  return trade_result_of(mock, std::move(ending), refused);
 }
 
 } // namespace pyatl

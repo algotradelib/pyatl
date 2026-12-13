@@ -1,4 +1,4 @@
-// A run at a broker, in the library's steps: a stop leaves the resting orders and reports them. POSIX only.
+// A run at a broker: the library's live run behind a gate that keeps it to its own orders. POSIX only.
 #pragma once
 
 #include <pyatl/live.hpp>
@@ -22,18 +22,17 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <ratio>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace pyatl {
-
-/** @brief Why the gate refused once the run is stopping; the result leaves such an order out. */
-inline constexpr const char* NOT_SENT = "not sent: the run is stopping";
 
 /** @brief What the gate asks of the broker. */
 struct RunFacts {
@@ -49,40 +48,46 @@ struct BrokerRun {
   std::optional<std::string> env;
   std::vector<std::string> symbols;
   int warmup{0};
-  std::optional<std::string> cash, commission, min_commission, sell_tax, limit_offset;
-  std::optional<std::string> max_order_value, max_position, max_gross_exposure;
+  std::map<std::string, std::string> amounts; // such as "cash"; none given, none here
   std::optional<std::size_t> max_orders_per_minute;
+
+  std::optional<std::string> amount(const char* name) const {
+    const auto found = amounts.find(name);
+    return found != amounts.end() ? std::optional(found->second) : std::nullopt;
+  }
 };
 
 /** @brief The run's limits; where the broker states no buying power, `cash` bounds the run's buys. */
 inline atl::strategy::RiskLimits limits_of(const BrokerRun& asked, bool states_buying_power, atl::Currency currency) {
-  const auto exact = [](const std::optional<std::string>& text) {
+  const auto exact = [&asked](const char* name) {
+    const auto text = asked.amount(name);
     return text ? std::optional(atl::Decimal64::parse(*text)) : std::nullopt;
   };
   atl::strategy::RiskLimits limits;
-  limits.max_order_notional_ = exact(asked.max_order_value);
-  limits.max_position_quantity_ = exact(asked.max_position);
-  limits.max_gross_exposure_ = exact(asked.max_gross_exposure);
+  limits.max_order_notional_ = exact("max_order_value");
+  limits.max_position_quantity_ = exact("max_position");
+  limits.max_gross_exposure_ = exact("max_gross_exposure");
   limits.max_orders_per_window_ = asked.max_orders_per_minute;
   limits.enforce_buying_power_ = states_buying_power;
-  if (states_buying_power == asked.cash.has_value()) {
+  const auto cash = exact("cash");
+  if (states_buying_power == cash.has_value()) {
     throw std::invalid_argument(
       states_buying_power ?
         "cash is for a broker that states no buying power" :
         "this broker states no buying power: give cash, what the run may spend"
     );
   }
-  if (!asked.cash) {
-    if (asked.commission || asked.min_commission || asked.sell_tax) {
+  if (!cash) {
+    if (asked.amount("commission") || asked.amount("min_commission") || asked.amount("sell_tax")) {
       throw std::invalid_argument("commission, min_commission and sell_tax are for a run with cash");
     }
     return limits;
   }
-  limits.run_budget_ = atl::Money{*exact(asked.cash), std::move(currency)};
+  limits.run_budget_ = atl::Money{*cash, std::move(currency)};
   atl::strategy::RunFees fees;
-  fees.commission_rate_ = exact(asked.commission).value_or(fees.commission_rate_);
-  fees.commission_minimum_ = exact(asked.min_commission).value_or(fees.commission_minimum_);
-  fees.sell_tax_rate_ = exact(asked.sell_tax);
+  fees.commission_rate_ = exact("commission").value_or(fees.commission_rate_);
+  fees.commission_minimum_ = exact("min_commission").value_or(fees.commission_minimum_);
+  fees.sell_tax_rate_ = exact("sell_tax");
   limits.run_fees_ = fees;
   return limits;
 }
@@ -91,26 +96,18 @@ inline atl::strategy::RiskLimits limits_of(const BrokerRun& asked, bool states_b
 inline std::string private_folder(const char* variable, const char* otherwise, const char* name) {
   const char* base = std::getenv(variable);
   const char* home = std::getenv("HOME");
-  std::filesystem::path folder;
-  if (base != nullptr && *base == '/') {
-    folder = std::filesystem::path(base) / name;
-  } else if (home != nullptr && *home == '/') {
-    folder = std::filesystem::path(home) / otherwise / name;
-  } else {
+  const bool set = base != nullptr && *base == '/';
+  if (!set && (home == nullptr || *home != '/')) {
     throw std::runtime_error(std::string("set HOME or ") + variable + " to an absolute path");
   }
-  folder = folder.lexically_normal();
-  std::filesystem::path made;
-  for (const auto& part : folder) {
-    made /= part;
-    std::error_code ignored;
-    if (::mkdir(made.c_str(), 0700) != 0 && !std::filesystem::is_directory(made, ignored)) {
-      throw std::runtime_error("the folder " + made.string() + " could not be made");
-    }
-  }
+  const auto folder =
+    ((set ? std::filesystem::path(base) : std::filesystem::path(home) / otherwise) / name).lexically_normal();
+  std::error_code failed;
+  std::filesystem::create_directories(folder, failed);
+  std::filesystem::permissions(folder, std::filesystem::perms::owner_all, failed);
   struct stat found{};
-  if (::stat(folder.c_str(), &found) != 0 || found.st_uid != ::geteuid() || (found.st_mode & 022) != 0) {
-    throw std::runtime_error("the folder " + folder.string() + " is not yours alone to write to");
+  if (failed || ::lstat(folder.c_str(), &found) != 0 || found.st_uid != ::geteuid() || (found.st_mode & 077) != 0) {
+    throw std::runtime_error("the folder " + folder.string() + " could not be made yours alone");
   }
   return folder.string();
 }
@@ -150,8 +147,8 @@ private:
  *
  * An order is the run's own while the broker's acknowledgement of its reference to this process lasts: for the process
  * where references are unique, else for the market day on which it was sent and acknowledged; two listed rows under one
- * reference are neither's. Nothing passes once a stop is requested, and nothing is placed on a symbol where another order
- * rests, or after a refused cancel there, until a listing clears it.
+ * reference are neither's. The run sees only its own orders. Nothing is placed after `close`, nor on a symbol where
+ * another order rests, or after a refused cancel there, until a listing clears it.
  */
 template <class Session, class Clock>
 class Gate {
@@ -160,19 +157,15 @@ public:
   using BrokerTag = typename Session::BrokerTag;
   using Traits = typename Session::Traits;
   using Ref = typename Session::Ref;
+  using Row = typename decltype(std::declval<Session&>().working_orders().value().orders_)::value_type;
   static_assert(Caps::has_working_orders, "the gate holds symbols from the broker's working orders");
 
-  Gate(Session& session, RunFacts facts, const Clock& clock, const atl::runner::StopSource& stop, Failure& failure)
-  : session_(&session), facts_(facts), clock_(&clock), stop_(&stop), failure_(&failure) {}
+  Gate(Session& session, RunFacts facts, const Clock& clock) : session_(&session), facts_(facts), clock_(&clock) {}
 
   auto place(atl::OrderRequest order) {
     using Answer = decltype(session_->place(order));
-    if (stopping()) {
-      return Answer(refusal(NOT_SENT));
-    }
-    // The runner places a target's order even when the cancel before it was refused.
-    if (std::find(held_.begin(), held_.end(), order.instrument_) != held_.end()) {
-      return Answer(refusal("not sent: another order rests on this symbol, or one could not be cancelled"));
+    if (closed_ || std::find(held_.begin(), held_.end(), order.instrument_) != held_.end()) {
+      return Answer(refusal("not sent: the run has ended, or another order rests on this symbol"));
     }
     const auto asked = today();
     auto answer = session_->place(std::move(order));
@@ -184,24 +177,26 @@ public:
 
   auto cancel(const Ref& ref, const atl::AmendInstruction& instruction) {
     using Answer = decltype(session_->cancel(ref, instruction));
-    if (stopping()) {
-      return Answer(refusal(NOT_SENT));
-    }
     auto answer = owns(ref) ?
       session_->cancel(ref, instruction) :
       Answer(refusal("not sent: the order is not this run's own; cancel it yourself"));
-    for (const auto& [listed, instrument] : listed_) {
-      if (!answer && listed == ref) {
-        held_.push_back(instrument);
+    for (const auto& row : listed_) {
+      if (!answer && row.ref_ == ref) {
+        held_.push_back(row.order_.instrument_);
       }
     }
     return answer;
   }
 
+  /** @brief Refuses every later placement; reads still pass. */
+  void close() noexcept {
+    closed_ = true;
+  }
+
   /** @brief Whether the run may cancel the order, checked now. */
   bool owns(const Ref& ref) const {
-    const auto rows = std::count_if(listed_.begin(), listed_.end(), [&ref](const auto& row) {
-      return row.first == ref;
+    const auto rows = std::count_if(listed_.begin(), listed_.end(), [&ref](const Row& row) {
+      return row.ref_ == ref;
     });
     const auto day = today();
     return rows <= 1 && std::any_of(acknowledged_.begin(), acknowledged_.end(), [&](const auto& ack) {
@@ -209,8 +204,8 @@ public:
     });
   }
 
-  /** @brief The latest successful listing: each order's reference and instrument. */
-  const std::vector<std::pair<Ref, atl::InstrumentId>>& listed() const noexcept {
+  /** @brief The latest successful listing, every order in it. */
+  const std::vector<Row>& listed() const noexcept {
     return listed_;
   }
 
@@ -226,31 +221,32 @@ public:
   auto order_history(const atl::OrderHistoryQuery& query) {
     return session_->order_history(query);
   }
+  /** @brief The run's own orders; the others hold their symbols. */
   auto working_orders() {
     auto answer = session_->working_orders();
     if (answer) {
-      listed_.clear();
+      auto& rows = answer.value().orders_;
+      listed_ = rows;
       held_.clear();
-      for (const auto& row : answer.value().orders_) {
-        listed_.emplace_back(row.ref_, row.order_.instrument_);
-      }
-      for (const auto& [ref, instrument] : listed_) {
-        if (!owns(ref)) {
-          held_.push_back(instrument);
+      for (const auto& row : listed_) {
+        if (!owns(row.ref_)) {
+          held_.push_back(row.order_.instrument_);
         }
       }
+      rows.erase(
+        std::remove_if(
+          rows.begin(), rows.end(),
+          [this](const Row& row) {
+            return !owns(row.ref_);
+          }
+        ),
+        rows.end()
+      );
     }
     return answer;
   }
 
 private:
-  bool stopping() {
-    if (!stop_->requested()) {
-      failure_->check_signals();
-    }
-    return stop_->requested();
-  }
-
   long long today() const {
     using Days = std::chrono::duration<long long, std::ratio<86400>>;
     return std::chrono::floor<Days>(clock_->now().time_since_epoch() + facts_.utc_offset).count();
@@ -267,27 +263,24 @@ private:
   Session* session_;
   RunFacts facts_;
   const Clock* clock_;
-  const atl::runner::StopSource* stop_;
-  Failure* failure_;
   std::vector<std::pair<Ref, long long>> acknowledged_; // with the market day it was sent on
-  std::vector<std::pair<Ref, atl::InstrumentId>> listed_;
+  std::vector<Row> listed_;
   std::vector<atl::InstrumentId> held_; // no placement on these until the next listing
+  bool closed_{false};
 };
 
-/** @brief Throws what a Python signal handler raises, before the run; takes the GIL itself. */
-inline void check_signals_at_start() {
-  nb::gil_scoped_acquire gil;
-  if (PyErr_CheckSignals() != 0) {
-    throw nb::python_error();
-  }
-}
-
-/** @brief One read before the run, where a signal or a failure ends the start. */
+/** @brief One read before the run, where Ctrl-C or a failure ends the start; takes the GIL itself. */
 template <class Ask>
 auto read_at_start(const std::string& what, Ask ask) {
-  check_signals_at_start();
+  const auto check_signals = [] {
+    nb::gil_scoped_acquire gil;
+    if (PyErr_CheckSignals() != 0) {
+      throw nb::python_error();
+    }
+  };
+  check_signals();
   auto answer = ask();
-  check_signals_at_start(); // first, so that a failed read does not hide Ctrl-C
+  check_signals(); // first, so that a failed read does not hide Ctrl-C
   if (!answer) {
     const auto& error = answer.error();
     const auto text = what + " could not be read: " + error.message_;
@@ -299,142 +292,16 @@ auto read_at_start(const std::string& what, Ask ask) {
   return std::move(answer.value());
 }
 
-inline bool trades(const std::vector<atl::InstrumentId>& universe, const atl::InstrumentId& id) {
-  return std::find(universe.begin(), universe.end(), id) != universe.end();
-}
-
-/** @brief Adds the placements journaled from entry `first` on, without those the gate kept back. */
-inline void add_orders(TradeResult& out, const atl::runner::JournalReplay& replay, std::size_t first) {
-  using Outcome = atl::runner::JournalOutcome;
-  struct Row {
-    const atl::runner::JournalEntry* asked;
-    std::string order_id;
-    const char* status{"unknown"}; // none: never sent
-  };
-  std::vector<Row> rows;
-  std::unordered_map<std::string, std::size_t> by_id;
-  for (std::size_t i = first; i < replay.entries_.size(); ++i) {
-    const auto& entry = replay.entries_[i];
-    if (entry.action_ != atl::runner::JournalAction::PLACE) {
-      continue;
-    }
-    if (entry.outcome_ == Outcome::PENDING) {
-      by_id[entry.id_] = rows.size();
-      rows.push_back({&entry, {}});
-      continue;
-    }
-    const auto found = by_id.find(entry.id_);
-    if (found == by_id.end()) {
-      continue;
-    }
-    auto& row = rows[found->second];
-    if (entry.outcome_ == Outcome::REJECTED) {
-      row.status = entry.detail_ == NOT_SENT ? nullptr : "rejected";
-    } else if (atl::runner::journal_outcome_names_order(entry.outcome_) && !entry.order_id_.empty()) {
-      row.status = "accepted";
-      row.order_id = entry.order_id_;
-    }
-  }
-  for (auto& row : rows) {
-    if (row.status == nullptr) {
-      continue;
-    }
-    out.order_time.push_back(to_ns(row.asked->recorded_at_));
-    out.order_symbol.push_back(row.asked->instrument_.symbol_);
-    out.order_side.emplace_back(side_text(row.asked->side_));
-    out.order_id.push_back(std::move(row.order_id));
-    out.order_quantity.push_back(to_double(row.asked->quantity_));
-    out.order_status.emplace_back(row.status);
-  }
-}
-
-/** @brief Fills in what the account, the journal and the broker's order list show after a run; the list comes last. */
-template <class Runner, class Gate>
-void describe_end(
-  TradeResult& out, const Runner& runner, const atl::runner::JournalReplay& replay, std::size_t earlier, Gate& gate,
-  const atl::live::RunSettings& settings
-) {
-  // Once the journal cannot be written, it may lack the number of an order the broker named.
-  const bool halted = runner.local_failure().has_value();
-  for (const auto& owed : runner.obligations()) {
-    if (halted || atl::runner::obligation_is_unaccounted(owed.state_)) {
-      out.unresolved.push_back({owed.journal_id_, owed.instrument_.symbol_, side_text(owed.side_), owed.quantity_});
-    }
-  }
-  add_orders(out, replay, earlier);
-  const auto& portfolio = runner.context().portfolio();
-  if (settings.limits_.run_budget_) {
-    if (const auto cash = runner.run_cash()) {
-      out.cash = to_double(cash->amount_);
-    }
-  } else if (const auto cash = portfolio.buying_power_in(settings.currency_)) {
-    out.cash = to_double(*cash);
-  }
-  if (portfolio.as_of_ != TimePoint{}) {
-    out.positions.emplace();
-    for (const auto& id : settings.universe_) {
-      const auto held = portfolio.net_quantity_of(id);
-      if (!held || held->coefficient() != 0) {
-        out.positions->emplace_back(id.symbol_, held ? to_double(*held) : NAN);
-      }
-    }
-  }
-  const auto listed = gate.working_orders();
-  if (!listed) {
-    return;
-  }
-  out.open_orders.emplace();
-  for (const auto& row : listed.value().orders_) {
-    const auto& order = row.order_;
-    if (trades(settings.universe_, order.instrument_)) {
-      const auto time = order.ordered_at_ ? std::optional(to_ns(*order.ordered_at_)) : std::nullopt;
-      out.open_orders->push_back(
-        {time, order.instrument_.symbol_, side_text(order.side_), row.ref_.primary_, order.quantity_, order.price_,
-          gate.owns(row.ref_)}
-      );
-    }
-  }
-}
-
-/** @brief What a run left at the broker, for an exception's message or note. */
-inline std::string left_text(const TradeResult& result, const std::string& journal) {
-  std::string own, others, unresolved;
-  const auto add = [](std::string& list, const auto& order, const std::string& id) {
-    list += (list.empty() ? "" : ", ") + order.side + " " + order.quantity.str() + " " + order.symbol + " (" + id + ")";
-  };
-  for (const auto& order : result.open_orders.value_or(std::vector<OpenOrder>{})) {
-    add(order.own ? own : others, order, order.order_id);
-  }
-  for (const auto& order : result.unresolved) {
-    add(unresolved, order, "journal id " + order.journal_id);
-  }
-  std::string text = !result.open_orders ?
-    "The open orders could not be read; look at the broker's list. " :
-    result.open_orders->empty() ?
-    "No order is open on its symbols. " :
-    "";
-  if (!own.empty()) {
-    text += "Open orders: " + own + ". ";
-  }
-  if (!others.empty()) {
-    text += "Open orders to cancel by hand: " + others + ". ";
-  }
-  if (!unresolved.empty()) {
-    text += "Not accounted for: " + unresolved +
-      "; check them against the broker's orders and holdings, then start again on this journal. ";
-  }
-  return text + "Journal: " + journal;
-}
-
 /**
- * @brief Trades at `session` until a stop, leaving the resting orders. **This places orders.**
+ * @brief Trades at `session` until Ctrl-C, which withdraws the run's orders. **This places orders.**
  *
  * Call it with the GIL held, on the main thread; the run releases it.
  * @param market Where bars, reference data and the calendar are read; may be `session`.
  * @param scope The broker, environment and account the journal belongs to.
  * @param settings Its `bar_count_` and `opening_` are set here.
  * @param warmup How many finished bars the strategy sees before the first it may trade on.
- * @param clock_of Called with the run's `StopSource&` and `Failure&`, returns its clock.
+ * @param clock_of Called with the run's `Failure&`, returns its clock.
+ * @return The result, which lists the others' orders left on the run's symbols.
  */
 template <class Session, class Market, class ClockOf>
 TradeResult run_steps(
@@ -445,8 +312,7 @@ TradeResult run_steps(
   if (warmup < 0) {
     throw std::invalid_argument("warmup is 0 or more");
   }
-  // One row may be unfinished, and one may be the first to trade.
-  settings.bar_count_ = std::max(warmup, 1) + 2;
+  settings.bar_count_ = warmup + 2; // one row may be unfinished, and one may be the first to trade
   TargetPricing pricing(limit_offset);
   std::unordered_map<std::string, atl::InstrumentId> ids;
   for (const auto& id : settings.universe_) {
@@ -454,8 +320,9 @@ TradeResult run_steps(
   }
   Handlers handlers(strategy, ids, settings.currency_);
   atl::runner::StopSource stop;
-  Failure failure(stop, atl::runner::StopIntent::QUIESCE);
-  auto clock = clock_of(stop, failure);
+  Failure failure(stop, true);
+  auto clock = clock_of(failure);
+  const TimePoint first_trading_end = clock.now() + TimePoint::duration{1};
 
   atl::runner::FileJournal journal(journal_path, scope);
   if (!journal.open()) {
@@ -468,106 +335,47 @@ TradeResult run_steps(
       return entry.action_ == atl::runner::JournalAction::LEDGER;
     });
   }
-  const TimePoint first_trading_end = clock.now() + TimePoint::duration{1};
-  const auto earlier = entries.size();
-  Gate<Session, decltype(clock)> gate(session, facts, clock, stop, failure);
+  Gate<Session, decltype(clock)> gate(session, facts, clock);
+  const auto on_symbols = [&] {
+    std::vector<OpenOrder> found;
+    for (const auto& row : gate.listed()) {
+      const auto& order = row.order_;
+      const auto& universe = settings.universe_;
+      if (std::count(universe.begin(), universe.end(), order.instrument_) != 0) {
+        found.push_back(
+          {order.instrument_.symbol_, side_text(order.side_), row.ref_.primary_, order.quantity_, order.price_}
+        );
+      }
+    }
+    return found;
+  };
+  (void)read_at_start("the broker's orders", [&] {
+    return gate.working_orders();
+  });
+  for (const auto& order : on_symbols()) {
+    throw std::runtime_error(
+      "an order rests on " + order.symbol + " (order id " + order.order_id + "): cancel it, then start again"
+    );
+  }
 
   TradeResult out;
-  std::string problem;
-  const auto run_with = [&](auto adapter) {
-    atl::live::LiveRun<decltype(adapter), decltype(gate), Market, atl::runner::FileJournal, decltype(clock)> run(
-      gate, market, journal, std::move(adapter), settings, clock
-    );
-    if (!run.recover()) {
-      throw std::runtime_error(ending_text(run.take_result()));
-    }
-    for (const auto& id : settings.universe_) {
-      auto reference = read_at_start(id.symbol_, [&] {
-        return market.instrument(id);
-      });
-      if (!run.set_reference(id, std::move(reference))) {
-        throw std::runtime_error(ending_text(run.take_result()));
+  std::tie(out.ending, out.refused) = trade_live(
+    handlers, failure, pricing, first_trading_end, gate, market, journal, settings, stop, clock,
+    [&gate] {
+      const auto own = gate.working_orders();
+      return own && own.value().orders_.empty();
+    },
+    "the run",
+    [&] {
+      std::string text;
+      for (const auto& order : on_symbols()) {
+        text += "; resting: " + order.side + " " + order.quantity.str() + " " + order.symbol + " (order id " +
+          order.order_id + ")";
       }
-      const auto series = read_at_start("the bars of " + id.symbol_, [&] {
-        atl::BarQuery query;
-        query.instrument_ = id;
-        query.interval_ = settings.interval_;
-        query.count_ = settings.bar_count_;
-        return market.bars(query);
-      });
-      const auto finished = std::count_if(series.bars_.begin(), series.bars_.end(), [&](const atl::Bar& bar) {
-        return atl::strategy::bar_period_end(bar, series.interval_, series.stamp_) < first_trading_end;
-      });
-      if (finished < warmup) {
-        throw std::invalid_argument(
-          "the broker gave " + std::to_string(finished) + " finished bars of " + id.symbol_ + ", fewer than warmup"
-        );
-      }
+      return text + " (journal: " + journal_path + ")";
     }
-    auto source = run.source();
-    auto& runner = run.bound_runner();
-    runner.set_observed_at(clock.now());
-    check_signals_at_start();
-    (void)source.read_order_list(runner);
-    check_signals_at_start();
-    if (const auto& error = source.last_error()) {
-      throw std::runtime_error("the broker's orders could not be read: " + error->message_);
-    }
-    if (const auto halted = runner.local_failure()) {
-      throw std::runtime_error(*halted);
-    }
-    for (const auto& [ref, instrument] : gate.listed()) {
-      if (trades(settings.universe_, instrument)) {
-        throw std::runtime_error(
-          "an order rests on " + instrument.symbol_ + " (order id " + ref.primary_ + "): cancel it, then start again"
-        );
-      }
-    }
-
-    failure.watch([&runner] {
-      return runner.local_failure().has_value();
-    });
-    auto loop = run.loop(source);
-    try {
-      const auto& report = run.run(loop, stop);
-      out.refused = refused_in(report) + pricing.refused();
-      if (!run.ending()) {
-        const auto& error = source.last_error();
-        problem = ending_text(run.take_result()) + (error ? " (last read error: " + error->message_ + ")" : "");
-      } else if (report.stopped_by_ != atl::runner::StopIntent::QUIESCE) {
-        problem = "the loop ended without a stop";
-      } else {
-        run.close();
-        out.ending = "stopped";
-      }
-    } catch (const std::exception& error) {
-      problem = error.what();
-    }
-    try {
-      describe_end(out, runner, journal.replay(), earlier, gate, settings);
-    } catch (const std::exception& error) {
-      problem += (problem.empty() ? "" : "; ") + std::string("its end could not be read: ") + error.what();
-    }
-    // A second Ctrl-C is the same stop, and must not replace the result.
-    failure.check_signals();
-  };
-  {
-    nb::gil_scoped_release released;
-    if (handlers.takes_bar()) {
-      run_with(LiveOnBar{{PyOnBar{{&handlers}}, &failure, &pricing, first_trading_end, false}});
-    } else {
-      run_with(LiveOnBars{{PyOnBars{{&handlers}}, &failure, &pricing, first_trading_end, false}});
-    }
-  }
-  if (!problem.empty()) {
-    problem = "The run did not end cleanly: " + problem + ". ";
-  }
-  if (failure.raised()) {
-    failure.raise(problem + left_text(out, journal_path));
-  }
-  if (!problem.empty()) {
-    throw std::runtime_error(problem + left_text(out, journal_path));
-  }
+  );
+  out.open_orders = on_symbols(); // the run's own are gone
   return out;
 }
 

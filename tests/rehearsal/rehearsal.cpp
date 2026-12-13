@@ -69,8 +69,10 @@ nb::list rehearse(
     bars.back().bars_ = series.bars;
   }
   BrokerRun asked;
-  asked.cash = std::move(cash);
-  run.limits_ = limits_of(asked, !asked.cash, market::currency());
+  if (cash) {
+    asked.amounts["cash"] = *cash;
+  }
+  run.limits_ = limits_of(asked, !cash, market::currency());
   run.schedule_.tick_ = MARKET_STEP;
   for (
     auto* every :
@@ -90,7 +92,7 @@ nb::list rehearse(
   nb::list out;
   for (const auto& [strategy, journal, fault] : runs) {
     Faulty session(mock, fault);
-    const auto clock_of = [&](const atl::runner::StopSource&, Failure& failure) {
+    const auto clock_of = [&](Failure& failure) {
       return TradeClock(mock, data.front().ends.back(), failure);
     };
     out.append(to_dict(run_steps(

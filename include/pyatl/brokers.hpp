@@ -111,6 +111,24 @@ Login<Client> read_login(std::string document, const std::string& env, std::stri
   return login;
 }
 
+/** @brief A login's document from one value per field, empty for none. @throws std::invalid_argument if one needed is. */
+template <class Client>
+std::string document_of(const std::string& env, const std::vector<std::string>& values) {
+  boost::json::object document;
+  if (SetupOf<Client>::has_demo) {
+    document["demo"] = env == "demo";
+  }
+  const auto fields = fields_of<Client>(env);
+  for (std::size_t i = 0; i < fields.size(); ++i) {
+    if (!values.at(i).empty()) {
+      document[fields[i].name_] = values[i];
+    } else if (!fields[i].optional_) {
+      throw std::invalid_argument(std::string(fields[i].name_) + " is empty");
+    }
+  }
+  return boost::json::serialize(document);
+}
+
 /** @brief The document pyatl's `_login.stored` gives, or none. @throws What it says to raise, which holds no login. */
 inline std::optional<std::string> stored_document(const std::string& name) {
   const auto answer = nb::module_::import_("pyatl._login").attr("stored")(name);
@@ -128,10 +146,7 @@ Login<Client> find_login(const std::string& broker, const std::string& env) {
   if (auto document = stored_document(name)) {
     return read_login<Client>(std::move(*document), env, "stored as " + name);
   }
-  boost::json::object document;
-  if (SetupOf<Client>::has_demo) {
-    document["demo"] = env == "demo";
-  }
+  std::vector<std::string> values;
   std::string variables;
   bool missing = split_login<Client>;
   for (const auto& field : fields_of<Client>(env)) {
@@ -140,11 +155,9 @@ Login<Client> find_login(const std::string& broker, const std::string& env) {
       letter = static_cast<char>(std::toupper(static_cast<unsigned char>(letter)));
     }
     const char* value = std::getenv(variable.c_str());
-    if (value != nullptr && *value != '\0') {
-      document[field.name_] = value;
-    }
+    values.emplace_back(value != nullptr ? value : "");
     if (!field.optional_) {
-      missing = missing || value == nullptr || *value == '\0';
+      missing = missing || values.back().empty();
       variables += (variables.empty() ? "" : " and ") + variable;
     }
   }
@@ -154,7 +167,7 @@ Login<Client> find_login(const std::string& broker, const std::string& env) {
       (split_login<Client> ? "" : ", or set " + variables)
     );
   }
-  return read_login<Client>(boost::json::serialize(document), env, "from " + variables);
+  return read_login<Client>(document_of<Client>(env, values), env, "from " + variables);
 }
 
 /** @brief The stores cmdatl shares tokens and calendars through, so one key has one token on the computer. */
@@ -195,10 +208,10 @@ std::string scope_of(
   return scope;
 }
 
-/** @brief Real time, in waits short enough to see Ctrl-C; a stop ends one early. */
+/** @brief Real time, in waits short enough to see Ctrl-C. */
 class BrokerClock {
 public:
-  BrokerClock(const atl::runner::StopSource& stop, Failure& failure) : stop_(&stop), failure_(&failure) {}
+  explicit BrokerClock(Failure& failure) : failure_(&failure) {}
 
   TimePoint now() const noexcept {
     return std::chrono::system_clock::now();
@@ -210,18 +223,13 @@ public:
 
   void wait_for(std::chrono::nanoseconds duration) {
     const auto until = monotonic_now() + duration;
-    while (!stop_->requested()) {
+    for (auto left = duration; left > left.zero(); left = until - monotonic_now()) {
       failure_->check_signals();
-      const auto left = until - monotonic_now();
-      if (left <= left.zero()) {
-        return;
-      }
       std::this_thread::sleep_for(std::min<std::chrono::nanoseconds>(left, INTERRUPT_EVERY));
     }
   }
 
 private:
-  const atl::runner::StopSource* stop_;
   Failure* failure_;
 };
 
@@ -250,10 +258,8 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   run.default_route_ = Setup::requires_order_venue ? market.order_venue_ : atl::Venue::UNSPECIFIED;
   run.limits_ = limits_of(asked, atl::BrokerCaps<Client>::has_buying_power, run.currency_);
   run.schedule_.tick_ = std::chrono::seconds(1);
-  run.schedule_.bars_ = std::chrono::seconds(10);
-  run.schedule_.holdings_ = std::chrono::seconds(10);
-  run.schedule_.working_orders_ = std::chrono::seconds(10);
-  run.schedule_.buying_power_ = std::chrono::seconds(10);
+  run.schedule_.bars_ = run.schedule_.holdings_ = run.schedule_.working_orders_ = run.schedule_.buying_power_ =
+    std::chrono::seconds(10);
   if (atl::live::ProvesTradingDay<typename Sessions::MarketSession>::value) {
     run.schedule_.calendar_ = std::chrono::minutes(1);
   }
@@ -278,9 +284,8 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   return run_steps(
     strategy, sessions.trading(), sessions.market(), asked.journal,
     scope_of(asked.broker, env, login, account.display_number_), run, asked.warmup,
-    RunFacts{Setup::unique_order_references, market.utc_offset_}, asked.limit_offset,
-    [](const atl::runner::StopSource& stop, Failure& failure) {
-      return BrokerClock(stop, failure);
+    RunFacts{Setup::unique_order_references, market.utc_offset_}, asked.amount("limit_offset"), [](Failure& failure) {
+      return BrokerClock(failure);
     }
   );
 }
@@ -335,19 +340,7 @@ inline std::string login_document(
 ) {
   return at_broker(broker, [&](auto tag) {
     using Client = typename decltype(tag)::type;
-    boost::json::object document;
-    if (SetupOf<Client>::has_demo) {
-      document["demo"] = env == "demo";
-    }
-    const auto fields = fields_of<Client>(env_of<Client>(broker, env, true));
-    for (std::size_t i = 0; i < fields.size(); ++i) {
-      if (!answers.at(i).empty()) {
-        document[fields[i].name_] = answers[i];
-      } else if (!fields[i].optional_) {
-        throw std::invalid_argument(std::string(fields[i].name_) + " is empty");
-      }
-    }
-    auto text = boost::json::serialize(document);
+    auto text = document_of<Client>(env_of<Client>(broker, env, true), answers);
     (void)read_login<Client>(text, env, "as typed");
     return text;
   });

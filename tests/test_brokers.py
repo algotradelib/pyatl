@@ -124,58 +124,61 @@ def sent(journal):
     return [(e["symbol"], e["action"], e["outcome"]) for e in lines if e["outcome"] in ("accepted", "rejected")]
 
 
-def test_the_run_cancels_its_own_order_and_leaves_it_at_ctrl_c(rehearse, tmp_path):
+def prices(journal):
+    return [float(e["price"]) for e in map(json.loads, Path(journal).read_text().splitlines()[1:]) if "price" in e]
+
+
+def test_the_run_cancels_its_own_order_and_withdraws_it_at_ctrl_c(rehearse, tmp_path):
     journal, later = tmp_path / "run.jsonl", []
     (result,) = rehearse((Plan({3: rest, 5: lambda ctx: ctx.target(A, 0), 6: rest, 7: stop, 8: later.append}), journal))
-    assert (result["ending"], result["orders"]["status"], later) == ("stopped", ["accepted"] * 2, [])
-    assert sent(journal) == [(A, "place", "accepted"), (A, "cancel", "accepted"), (A, "place", "accepted")]
-    assert [(row["symbol"], row["limit"], row["own"]) for row in result["open_orders"]] == [(A, 90, True)]
+    assert (result["ending"], result["orders"], result["open_orders"], later) == ("clean", None, [], [])
+    assert sent(journal) == [(A, "place", "accepted"), (A, "cancel", "accepted")] * 2
+
+
+def test_ctrl_c_leaves_anothers_order_and_reports_it(rehearse, tmp_path):
+    """The other order holds A; B's limit is on the broker's grid of 0.01, not KRX's."""
+    journal = tmp_path / "run.jsonl"
+    plan = Plan({3: lambda ctx: ctx.buy(B, 1, limit=90.25), 5: lambda ctx: ctx.target(A, 1), 7: stop})
+    (result,) = rehearse((plan, journal, "hand order"))
+    assert (result["ending"], [(row["symbol"], row["quantity"]) for row in result["open_orders"]]) == (
+        "clean",
+        [(A, 2)],
+    )
+    assert sent(journal) == [(B, "place", "accepted"), (A, "place", "rejected"), (B, "cancel", "accepted")]
+    assert 90.25 in prices(journal)
 
 
 def test_an_order_resting_at_the_start_refuses_it(rehearse, tmp_path):
     with pytest.raises(RuntimeError, match=f"an order rests on {A} .*cancel it, then start again"):
-        rehearse((Plan({2: rest, 3: stop}), tmp_path / "run.jsonl"), (Plan({}), tmp_path / "run.jsonl"))
+        rehearse((Plan({3: stop}), tmp_path / "one.jsonl", "hand order"), (Plan({}), tmp_path / "two.jsonl"))
 
 
-def test_another_order_on_a_symbol_holds_it(rehearse, tmp_path):
-    def both(ctx):
-        ctx.target(A, 1)
-        ctx.target(B, 1)
-
-    (result,) = rehearse((Plan({5: both, 7: stop}), tmp_path / "run.jsonl", "hand order"))
-    assert [(row["symbol"], row["own"]) for row in result["open_orders"]] == [(A, False)]
-    assert set(sent(tmp_path / "run.jsonl")) == {
-        (A, "cancel", "rejected"),
-        (A, "place", "rejected"),
-        (B, "place", "accepted"),
-    }
-
-
-def test_a_cancel_the_broker_refuses_leaves_the_order_and_the_run(rehearse, tmp_path):
+def test_a_cancel_the_broker_refuses_is_sent_again_at_the_stop(rehearse, tmp_path):
     journal = tmp_path / "run.jsonl"
     (result,) = rehearse((Plan({3: rest, 5: lambda ctx: ctx.target(A, 0), 7: stop}), journal, "refused cancel"))
-    assert sent(journal) == [(A, "place", "accepted"), (A, "cancel", "rejected")]
-    assert (result["ending"], [row["own"] for row in result["open_orders"]]) == ("stopped", [True])
+    assert sent(journal) == [(A, "place", "accepted"), (A, "cancel", "rejected"), (A, "cancel", "accepted")]
+    assert (result["ending"], result["open_orders"]) == ("clean", [])
 
 
-@pytest.mark.parametrize("unique", [True, False])
-def test_an_order_outlives_its_day_only_where_its_reference_is_unique(rehearse, tmp_path, unique):
-    journal = tmp_path / "run.jsonl"
-    (result,) = rehearse((Plan({2: rest, 4: lambda ctx: ctx.target(A, 0), 6: stop}), journal), unique=unique)
-    assert sent(journal)[1:] == [(A, "cancel", "accepted" if unique else "rejected")]
-    assert [row["own"] for row in result["open_orders"]] == ([] if unique else [False])
+def test_an_order_outlives_its_day_only_where_its_reference_is_unique(rehearse, tmp_path):
+    """Placed on one market day, withdrawn on the next: allowed only where references are unique."""
+    plan = Plan({2: rest, 4: lambda ctx: ctx.target(A, 0), 6: stop})
+    (result,) = rehearse((plan, tmp_path / "unique.jsonl"), unique=True)
+    assert (result["ending"], sent(tmp_path / "unique.jsonl")[1:]) == ("clean", [(A, "cancel", "accepted")])
+    with pytest.raises(RuntimeError, match=f"not every order could be withdrawn; resting: buy 1 {A}"):
+        rehearse((plan, tmp_path / "daily.jsonl"))
 
 
 def test_a_run_with_cash_goes_on_with_its_balance(rehearse, tmp_path):
-    journal = tmp_path / "run.jsonl"
+    """The first run spends about 309 of 1000; 7 at 110 then fits only a new run."""
+    journal, buy = tmp_path / "run.jsonl", lambda ctx: ctx.buy(A, 7, limit=110)
     first, second, fresh = rehearse(
         (Plan({2: lambda ctx: ctx.buy(A, 3, limit=110), 3: stop}), journal),
-        (Plan({4: lambda ctx: ctx.buy(A, 3, limit=110), 5: stop}), journal),
-        (Plan({6: stop}), tmp_path / "new.jsonl"),
+        (Plan({4: buy, 5: stop}), journal),
+        (Plan({6: buy, 7: stop}), tmp_path / "new.jsonl"),
         cash="1000",
     )
-    assert fresh["cash"] == 1000 and 1000 - 3 * 110 <= first["cash"] < 1000
-    assert second["cash"] <= first["cash"] - 3 * 100
+    assert (first["refused"], second["refused"], fresh["refused"]) == (0, 1, 0)
 
 
 def test_a_target_is_priced_off_its_last_close(tmp_path):
@@ -255,7 +258,7 @@ def test_one_run_at_a_time_takes_any_journal(stored, tmp_path):
             with pytest.raises(RuntimeError, match="another pyatl run trades at kis-demo"):
                 start("kis", journal)
     tokens = tmp_path / "XDG_CACHE_HOME/cmdatl/tokens"
-    assert [folder.stat().st_mode & 0o777 for folder in (tokens, tokens.parent, lock.parent)] == [0o700] * 3
+    assert [folder.stat().st_mode & 0o777 for folder in (tokens, lock.parent)] == [0o700] * 2
 
 
 def test_the_account_is_in_the_journals_scope(stored, tmp_path):

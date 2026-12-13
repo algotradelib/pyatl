@@ -3,6 +3,7 @@
 
 #include <pyatl/brokers.hpp>
 
+#include <nanobind/stl/map.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
@@ -23,14 +24,7 @@ NB_MODULE(_brokers, m) {
     .def_rw("env", &pyatl::BrokerRun::env)
     .def_rw("symbols", &pyatl::BrokerRun::symbols)
     .def_rw("warmup", &pyatl::BrokerRun::warmup)
-    .def_rw("cash", &pyatl::BrokerRun::cash)
-    .def_rw("commission", &pyatl::BrokerRun::commission)
-    .def_rw("min_commission", &pyatl::BrokerRun::min_commission)
-    .def_rw("sell_tax", &pyatl::BrokerRun::sell_tax)
-    .def_rw("limit_offset", &pyatl::BrokerRun::limit_offset)
-    .def_rw("max_order_value", &pyatl::BrokerRun::max_order_value)
-    .def_rw("max_position", &pyatl::BrokerRun::max_position)
-    .def_rw("max_gross_exposure", &pyatl::BrokerRun::max_gross_exposure)
+    .def_rw("amounts", &pyatl::BrokerRun::amounts)
     .def_rw("max_orders_per_minute", &pyatl::BrokerRun::max_orders_per_minute);
   m.def(
     "trade",
