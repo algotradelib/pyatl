@@ -47,7 +47,9 @@ Issues = "https://github.com/algotradelib/pyatl/issues"
 algotradelib = "https://github.com/algotradelib/algotradelib"
 
 [project.optional-dependencies]
+login = ["keyring>=25"]
 test = [
+    "nanobind>=2.9",
     "pytest>=8",
     "pandas>=2.2",
     "polars>=1.0"

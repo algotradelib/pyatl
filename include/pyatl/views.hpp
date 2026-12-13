@@ -77,6 +77,9 @@ public:
     cash_ = [](void* p, const atl::Currency& currency) {
       return static_cast<Ctx*>(p)->portfolio().cash_in(currency);
     };
+    instrument_ = [](void* p, const atl::InstrumentId& id) {
+      return static_cast<Ctx*>(p)->find_instrument(id);
+    };
     now_ = to_ns(ctx.now());
   }
 
@@ -101,7 +104,7 @@ public:
   }
 
   /**
-   * @brief Submits one day order: at the market, or at `limit` put on the tick grid (a buy down, a sell up).
+   * @brief Submits one day order: at the market, or at `limit` put on the instrument's grid (a buy down, a sell up).
    * @throws std::invalid_argument before anything is recorded.
    */
   void order(atl::OrderSide side, const std::string& symbol, std::int64_t quantity, std::optional<double> limit) {
@@ -112,7 +115,7 @@ public:
     }
     const auto size = atl::strategy::SizeSpec::quantity(atl::Decimal64(quantity, 0));
     auto intent = limit ?
-      atl::strategy::OrderIntent::limit(id, side, size, limit_price(*limit, side)) :
+      atl::strategy::OrderIntent::limit(id, side, size, limit_price(*limit, side, instrument_(ctx_, id))) :
       atl::strategy::OrderIntent::market(id, side, size);
     refuse_mixed(targeted_, id);
     ordered_.push_back(&id);
@@ -154,12 +157,19 @@ private:
     return found->second;
   }
 
-  static atl::strategy::Price limit_price(double limit, atl::OrderSide side) {
+  /** @param instrument The run's reference data, or null for pyatl's market. */
+  static atl::strategy::Price limit_price(double limit, atl::OrderSide side, const atl::Instrument* instrument) {
     if (!std::isfinite(limit) || limit <= 0) {
       throw std::invalid_argument("limit is a finite price above 0");
     }
-    const auto& rule = market::price_rule();
-    const auto rounded = atl::analytics::round_scalar_to_tick(limit, rule, side, market::price_scale);
+    const auto& rule = instrument != nullptr ? instrument->price_rule_ : market::price_rule();
+    std::uint8_t scale = 0;
+    for (const auto& band : rule.bands_) {
+      scale =
+        std::max({scale, atl::decimal_normalized(band.from_).scale(), atl::decimal_normalized(band.tick_).scale()});
+    }
+    const auto rounded =
+      rule.grid_known() ? atl::analytics::round_scalar_to_tick(limit, rule, side, scale) : std::nullopt;
     const auto price = rounded ? atl::strategy::Price::checked(*rounded, rule) : std::nullopt;
     if (!price || price->value().coefficient() <= 0) {
       throw std::invalid_argument("limit is not a price above 0 on the tick grid");
@@ -182,6 +192,7 @@ private:
   void (*order_)(void*, atl::strategy::OrderIntent){nullptr};
   std::optional<atl::Decimal64> (*position_)(void*, const atl::InstrumentId&){nullptr};
   std::optional<atl::Decimal64> (*cash_)(void*, const atl::Currency&){nullptr};
+  const atl::Instrument* (*instrument_)(void*, const atl::InstrumentId&){nullptr};
   std::int64_t now_{0};
 };
 

@@ -1,4 +1,4 @@
-// A Python strategy through the library's live run, on the mock broker.
+// A Python strategy through the library's live run: what every broker needs, and the mock broker.
 #pragma once
 
 #include <pyatl/adapters.hpp>
@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -38,30 +39,82 @@ inline constexpr std::chrono::hours SETTLE_WITHIN{24};
 /** How often a wait looks for Ctrl-C, in real time. */
 inline constexpr std::chrono::milliseconds INTERRUPT_EVERY{100};
 
-/** What a run left, in plain types for the Python side. */
+/** An order resting when a run ended. */
+struct OpenOrder {
+  std::optional<std::int64_t> time;
+  std::string symbol, side, order_id;
+  atl::Decimal64 quantity;
+  std::optional<atl::Decimal64> limit;
+  bool own{false}; // the run may cancel it
+};
+
+/** A placement whose outcome is unknown, or that only the user can account for. */
+struct UnresolvedOrder {
+  std::string journal_id, symbol, side;
+  atl::Decimal64 quantity;
+};
+
+/** What a run left, in plain types for the Python side; none where a broker gave nothing. */
 struct TradeResult {
   std::string ending;
   std::vector<std::int64_t> order_time, fill_time;
   std::vector<std::string> order_symbol, order_side, order_id, order_status;
   std::vector<std::string> fill_symbol, fill_side, fill_order_id;
   std::vector<double> order_quantity, fill_quantity, fill_price, fill_commission, fill_tax;
+  bool fills_read{false};
   std::size_t refused{0};
-  double cash{0};
-  std::vector<std::pair<std::string, double>> positions;
+  std::optional<double> cash;
+  std::optional<std::vector<std::pair<std::string, double>>> positions;
+  std::optional<std::vector<OpenOrder>> open_orders;
+  std::vector<UnresolvedOrder> unresolved;
 };
 
-/** The first Python exception of a run. Use and destroy it with the GIL held, except `raised`. */
+/**
+ * The first Python exception of a run, which stops it. Use and destroy it with the GIL held, except where noted.
+ * With `QUIESCE`, a `KeyboardInterrupt` is the normal stop and not a failure.
+ */
 class Failure {
 public:
-  explicit Failure(atl::runner::StopSource& stop) : stop_(&stop) {}
+  Failure(atl::runner::StopSource& stop, atl::runner::StopIntent intent) : stop_(&stop), intent_(intent) {}
 
+  /** Needs no GIL. */
   bool raised() const noexcept {
     return error_.has_value();
   }
 
+  /** Needs no GIL. */
+  bool interrupted() const noexcept {
+    return interrupted_;
+  }
+
+  /** Needs no GIL. */
+  void request_stop() noexcept {
+    stop_->request(intent_);
+  }
+
   void keep(nb::python_error&& error) {
-    error_.emplace(std::move(error));
-    stop_->request(atl::runner::StopIntent::WITHDRAW);
+    request_stop();
+    if (intent_ == atl::runner::StopIntent::QUIESCE && error.matches(PyExc_KeyboardInterrupt)) {
+      interrupted_ = true;
+    } else if (!error_) {
+      error_.emplace(std::move(error));
+    }
+  }
+
+  /** @param halted Whether the runner has halted itself, which then stops the run; needs no GIL. */
+  void watch(std::function<bool()> halted) {
+    halted_ = std::move(halted);
+  }
+
+  /** Runs Python's signal handlers and keeps what they raise; takes the GIL itself. */
+  void check_signals() {
+    if (halted_ && halted_()) {
+      request_stop();
+    }
+    nb::gil_scoped_acquire gil;
+    if (PyErr_CheckSignals() != 0) {
+      keep(nb::python_error());
+    }
   }
 
   [[noreturn]] void raise(const std::string& note) {
@@ -77,7 +130,72 @@ public:
 
 private:
   atl::runner::StopSource* stop_;
+  atl::runner::StopIntent intent_;
   std::optional<nb::python_error> error_;
+  bool interrupted_{false};
+  std::function<bool()> halted_;
+};
+
+/** Prices each target as a limit `offset` from its symbol's last close, on the instrument's grid, as atls does. */
+class TargetPricing {
+public:
+  /** @throws std::invalid_argument unless `offset` is none, or at least 0 and below 0.3. */
+  explicit TargetPricing(const std::optional<std::string>& offset) {
+    if (!offset) {
+      return;
+    }
+    const auto value = atl::Decimal64::parse(*offset);
+    const atl::Decimal64 one(1, 0);
+    const auto buy = atl::decimal_add(one, value);
+    const auto sell = atl::decimal_subtract(one, value);
+    if (
+      atl::decimal_less(value, atl::Decimal64(0, 0)) || !atl::decimal_less(value, atl::Decimal64(3, 1)) || !buy || !sell
+    ) {
+      throw std::invalid_argument("limit_offset is at least 0 and below 0.3");
+    }
+    factors_.emplace(*buy, *sell);
+  }
+
+  /** Keeps a completed bar's close as its symbol's basis. */
+  void saw(const atl::strategy::BarEvent& event) {
+    if (factors_) {
+      closes_[event.instrument_.symbol_] = event.bar_.close_;
+    }
+  }
+
+  /** Sets a target's limit, but not where it equals the position. @return False after counting a refusal. */
+  template <class Ctx>
+  bool price(Ctx& ctx, atl::strategy::TargetPosition& target) {
+    if (!factors_) {
+      return true;
+    }
+    const auto net = ctx.portfolio().net_quantity_of(target.instrument_);
+    const bool buy = net && atl::decimal_less(*net, target.target_quantity_);
+    if (net && !buy && !atl::decimal_less(target.target_quantity_, *net)) {
+      return true;
+    }
+    const auto close = closes_.find(target.instrument_.symbol_);
+    const auto* instrument = ctx.find_instrument(target.instrument_);
+    if (net && close != closes_.end() && instrument != nullptr && instrument->price_rule_.grid_known()) {
+      const auto side = buy ? atl::OrderSide::BUY : atl::OrderSide::SELL;
+      const auto wanted = atl::decimal_multiply(close->second, buy ? factors_->first : factors_->second);
+      target.limit_ = wanted ? atl::strategy::Price::rounded(*wanted, instrument->price_rule_, side) : std::nullopt;
+    }
+    if (target.limit_ && target.limit_->value().coefficient() > 0) {
+      return true;
+    }
+    ++refused_;
+    return false;
+  }
+
+  std::size_t refused() const noexcept {
+    return refused_;
+  }
+
+private:
+  std::optional<std::pair<atl::Decimal64, atl::Decimal64>> factors_; // 1 + offset, 1 - offset
+  std::unordered_map<std::string, atl::Decimal64> closes_;
+  std::size_t refused_{0};
 };
 
 /** The account as a handler reads it; live, the library states buying power and leaves `cash_in` empty. */
@@ -115,6 +233,10 @@ struct DeferredContext {
   auto now() const {
     return ctx.now();
   }
+
+  const atl::Instrument* find_instrument(const atl::InstrumentId& id) const {
+    return ctx.find_instrument(id);
+  }
 };
 
 /** `Adapter` in a live run: takes the GIL for each call, and calls nothing once the run has failed. */
@@ -124,13 +246,19 @@ struct LiveLifecycle {
 
   Adapter adapter;
   Failure* failure;
+  TargetPricing* pricing;
   TimePoint first_trading_end;
+  bool start_sends{true}; // whether what `on_start` asks for is sent
 
   template <class Ctx>
   void on_start(Ctx& ctx) {
-    call(ctx, [&](auto& deferred) {
-      adapter.on_start(deferred);
-    });
+    call(
+      ctx,
+      [&](auto& deferred) {
+        adapter.on_start(deferred);
+      },
+      start_sends
+    );
   }
 
   template <class Ctx>
@@ -158,6 +286,10 @@ protected:
       return;
     }
     for (auto& instruction : deferred.stated) {
+      auto* target = std::get_if<atl::strategy::TargetPosition>(&instruction);
+      if (target != nullptr && !pricing->price(ctx, *target)) {
+        continue;
+      }
       std::visit(
         [&ctx](auto& one) {
           ctx.submit(std::move(one));
@@ -171,6 +303,10 @@ protected:
 struct LiveOnBar : LiveLifecycle<PyOnBar> {
   template <class Ctx>
   void on_bar(Ctx& ctx, const atl::strategy::BarEvent& event) {
+    if (failure->interrupted()) {
+      return;
+    }
+    pricing->saw(event);
     const auto handler = [&](auto& deferred) {
       adapter.on_bar(deferred, event);
     };
@@ -181,6 +317,12 @@ struct LiveOnBar : LiveLifecycle<PyOnBar> {
 struct LiveOnBars : LiveLifecycle<PyOnBars> {
   template <class Ctx>
   void on_bars(Ctx& ctx, const atl::strategy::BarSlice& slice) {
+    if (failure->interrupted()) {
+      return;
+    }
+    for (const auto& bar : slice.bars_) {
+      pricing->saw(bar);
+    }
     const auto handler = [&](auto& deferred) {
       adapter.on_bars(deferred, slice);
     };
@@ -188,11 +330,11 @@ struct LiveOnBars : LiveLifecycle<PyOnBars> {
   }
 };
 
-/** The mock market's clock, which withdraws the run after its last bar and on Ctrl-C. */
+/** The mock market's clock, which stops the run after its last bar and on Ctrl-C. */
 class TradeClock : public atl::mock::MarketClock {
 public:
-  TradeClock(atl::mock::Market& market, TimePoint last_bar, atl::runner::StopSource& stop, Failure& failure)
-  : MarketClock(market), last_bar_(last_bar), stop_(&stop), failure_(&failure) {}
+  TradeClock(atl::mock::Market& market, TimePoint last_bar, Failure& failure)
+  : MarketClock(market), last_bar_(last_bar), failure_(&failure) {}
 
   void wait_for(std::chrono::nanoseconds duration) {
     const auto left = last_bar_ + SETTLE_WITHIN - now();
@@ -201,7 +343,7 @@ public:
     }
     MarketClock::wait_for(std::min<std::chrono::nanoseconds>(duration, left));
     if (last_bar_ + MARKET_STEP <= now()) {
-      stop_->request(atl::runner::StopIntent::WITHDRAW);
+      failure_->request_stop();
     }
     check_interrupt();
   }
@@ -213,14 +355,10 @@ private:
       return;
     }
     checked_ = real;
-    nb::gil_scoped_acquire gil;
-    if (PyErr_CheckSignals() != 0) {
-      failure_->keep(nb::python_error());
-    }
+    failure_->check_signals();
   }
 
   TimePoint last_bar_;
-  atl::runner::StopSource* stop_;
   Failure* failure_;
   std::chrono::steady_clock::time_point checked_{std::chrono::steady_clock::now()};
 };
@@ -252,6 +390,16 @@ inline std::string ending_text(const atl::live::RunResult& result) {
   return result.detail_.empty() ? name : name + ": " + result.detail_;
 }
 
+/** How many instructions the run's checks or the broker refused. */
+inline std::size_t refused_in(const atl::runner::LoopReport& report) {
+  return report.orders_unbuildable_ + report.orders_guard_refused_ + report.orders_binding_refused_ +
+    report.orders_broker_refused_ + report.stop_handler_refused_;
+}
+
+inline const char* side_text(atl::OrderSide side) {
+  return side == atl::OrderSide::BUY ? "buy" : "sell";
+}
+
 inline const char* order_status_text(atl::OrderStatus status) {
   switch (status) {
     case atl::OrderStatus::FILLED:
@@ -267,8 +415,11 @@ inline TradeResult trade_result_of(const atl::mock::Market& market, std::string 
   TradeResult out;
   out.ending = std::move(ending);
   out.refused = refused;
+  out.fills_read = true;
+  out.open_orders.emplace();
+  out.positions.emplace();
   for (const auto& order : market.order_history({}).orders_) {
-    const std::string side = order.side_ == atl::OrderSide::BUY ? "buy" : "sell";
+    const std::string side = side_text(order.side_);
     out.order_time.push_back(to_ns(*order.ordered_at_));
     out.order_symbol.push_back(order.instrument_.symbol_);
     out.order_side.push_back(side);
@@ -294,7 +445,7 @@ inline TradeResult trade_result_of(const atl::mock::Market& market, std::string 
     throw std::runtime_error("the final positions could not be read: " + holdings.error().message_);
   }
   for (const auto& row : holdings.value().positions_) {
-    out.positions.emplace_back(row.instrument_.symbol_, to_double(row.quantity_));
+    out.positions->emplace_back(row.instrument_.symbol_, to_double(row.quantity_));
   }
   return out;
 }
@@ -302,8 +453,9 @@ inline TradeResult trade_result_of(const atl::mock::Market& market, std::string 
 /** Trades daily bars on a new mock market until they end. Call it with the GIL held; the run releases it. */
 inline TradeResult trade(
   nb::handle strategy, const std::vector<Series>& data, const Settings& settings, int warmup,
-  const std::string& journal_path
+  const std::string& journal_path, const std::optional<std::string>& limit_offset
 ) {
+  TargetPricing pricing(limit_offset);
   std::unordered_map<std::string, atl::InstrumentId> ids;
   std::vector<atl::BarSeries> bars;
   std::vector<atl::Instrument> instruments;
@@ -363,27 +515,25 @@ inline TradeResult trade(
   }
 
   atl::runner::StopSource stop;
-  Failure failure(stop);
+  Failure failure(stop, atl::runner::StopIntent::WITHDRAW);
   std::string ending, unclean;
   std::size_t refused = 0;
   {
     nb::gil_scoped_release released;
     const auto trade_with = [&](auto adapter) {
       return atl::live::trade(
-        session, session, journal, std::move(adapter), run, stop, TradeClock(mock, ends.back(), stop, failure),
-        [&mock] {
+        session, session, journal, std::move(adapter), run, stop, TradeClock(mock, ends.back(), failure), [&mock] {
           return mock.working_orders().orders_.empty();
         }
       );
     };
     try {
       const auto result = handlers.takes_bar() ?
-        trade_with(LiveOnBar{{PyOnBar{{&handlers}}, &failure, market_settings.start_}}) :
-        trade_with(LiveOnBars{{PyOnBars{{&handlers}}, &failure, market_settings.start_}});
+        trade_with(LiveOnBar{{PyOnBar{{&handlers}}, &failure, &pricing, market_settings.start_}}) :
+        trade_with(LiveOnBars{{PyOnBars{{&handlers}}, &failure, &pricing, market_settings.start_}});
       ending = ending_text(result);
       if (const auto& report = result.report_) {
-        refused = report->orders_unbuildable_ + report->orders_guard_refused_ + report->orders_binding_refused_ +
-          report->orders_broker_refused_ + report->stop_handler_refused_;
+        refused = refused_in(*report);
       }
       if (result.end_ != atl::live::RunEnd::CLEAN) {
         unclean = ending;
@@ -403,7 +553,7 @@ inline TradeResult trade(
   if (!unclean.empty()) {
     throw std::runtime_error(unclean);
   }
-  return trade_result_of(mock, std::move(ending), refused);
+  return trade_result_of(mock, std::move(ending), refused + pricing.refused());
 }
 
 } // namespace pyatl

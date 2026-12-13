@@ -28,10 +28,16 @@ nanobind_add_module(_core STABLE_ABI NB_STATIC LTO
 )
 # A module of its own: the live run needs Boost.JSON's library, which a backtest does not.
 nanobind_add_module(_live STABLE_ABI NB_STATIC LTO src/bindings/live.cpp)
+set(modules _core _live)
+# Trading at a broker: the library's token store and the run's lock are POSIX only.
+if(NOT WIN32)
+    nanobind_add_module(_brokers STABLE_ABI NB_STATIC LTO src/bindings/brokers.cpp)
+    list(APPEND modules _brokers)
+endif()
 # The library's target brings OpenSSL, Boost.JSON and (with some toolchains) OpenMP onto the link line for its broker
 # sessions; a backtest uses none of them. Linking only what is used leaves _core depending on system libraries alone,
 # so a wheel needs nothing bundled for it. MSVC already records a DLL only when its symbols are used.
-foreach(module _core _live)
+foreach(module ${modules})
     # The extension's own headers: compiled into it, never installed.
     target_include_directories(${module} PRIVATE include)
     target_link_libraries(${module} PRIVATE algotradelib::algotradelib)
@@ -40,7 +46,7 @@ foreach(module _core _live)
         $<$<PLATFORM_ID:Linux>:LINKER:--as-needed>
     )
 endforeach()
-install(TARGETS _core _live LIBRARY DESTINATION pyatl)
+install(TARGETS ${modules} LIBRARY DESTINATION pyatl)
 
 # Type stubs for _core, so editors know Bar and Context.
 nanobind_add_stub(_core_stub

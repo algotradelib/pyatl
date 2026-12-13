@@ -1,122 +1,216 @@
-"""`trade()`: a Python strategy through algotradelib's live trading loop, on a mock broker."""
+"""`trade()`: a Python strategy through algotradelib's live trading loop, on a mock broker or at a real one."""
 
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+import sys
+import threading
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any
 
-from ._backtest import _series, _settings
+from ._backtest import _decimal, _series, _settings
 
 
 @dataclass(frozen=True)
 class TradeResult:
-    """What one mock run left.
+    """What one run left.
 
-    `fills` and `orders` are dicts of columns. Times are ns since the epoch (UTC), on the mock market's clock.
+    `fills` and `orders` are dicts of columns. Times are ns since the epoch (UTC), on the mock market's clock for a
+    mock run.
 
     Attributes
     ----------
     ending : str
-        How the run ended: "clean", every order filled or withdrawn. Any other ending raises.
-    fills : dict of str to array
+        "clean" on the mock, every order filled or withdrawn; "stopped" at a broker, the open orders left there.
+        Any other ending raises.
+    fills : dict of str to array, or None
         One row per fill: `time`, `symbol`, `side` ("buy" or "sell"), `order_id`, `quantity`, `price` (slippage
-        included), `commission` and `tax` (KRW).
+        included), `commission` and `tax`. None at a broker.
     orders : dict of str to array
-        One row per order the mock broker accepted: `time`, `symbol`, `side`, `order_id`, `quantity` and `status`
-        ("filled" or "canceled").
+        One row per order: `time`, `symbol`, `side`, `order_id`, `quantity` and `status`. On the mock, the orders it
+        accepted, "filled" or "canceled"; at a broker, the orders this run sent, "accepted", "rejected" or "unknown".
     refused : int
-        How many orders were refused by the run's checks or the mock broker, such as a buy above the cash left.
-        An order asked for again at the next bar counts again.
-    cash : float
-        The account's cash at the end, KRW.
-    positions : dict of str to float
-        Shares held at the end, by symbol; a symbol not held is left out.
+        How many orders were refused by the run's checks, the broker, or the stop, such as a buy above the cash left,
+        or a target `limit_offset` could not price. An order asked for again at the next bar counts again.
+    cash : float or None
+        The account's cash at the end. At a broker, the buying power last read, or with `cash=` the run's cash as last
+        booked; None if never read.
+    positions : dict of str to float, or None
+        What is held at the end, by symbol; a symbol not held is left out. At a broker, the run's symbols only, as last
+        read; None if never read.
+    open_orders : list of dict, or None
+        Every order the broker lists on the run's symbols at the end: `time`, `symbol`, `side`, `order_id`,
+        `quantity`, `limit` and `own`, whether the run could cancel it. None if the list could not be read; empty on
+        the mock.
+    unresolved : list of dict
+        The orders that may or may not have reached the broker: `journal_id`, `symbol`, `side` and `quantity`.
     journal : str
         The path of the run's journal.
     """
 
     ending: str
-    fills: dict[str, Any]
+    fills: dict[str, Any] | None
     orders: dict[str, Any]
     refused: int
-    cash: float
-    positions: dict[str, float]
+    cash: float | None
+    positions: dict[str, float] | None
+    open_orders: list[dict[str, Any]] | None
+    unresolved: list[dict[str, Any]]
     journal: str
 
 
 def trade(
     strategy: Any,
-    data: Mapping[str, Any],
+    data: Mapping[str, Any] | Sequence[str],
     *,
     journal: str | os.PathLike[str],
     broker: str = "mock",
+    env: str | None = None,
     warmup: int = 0,
     interval: str = "1d",
-    stamp: str = "open",
-    cash: int | str | Decimal = 100_000_000,
-    commission: float | str | Decimal = 0,
-    min_commission: int | str | Decimal = 0,
-    sell_tax: float | str | Decimal = 0,
-    slippage_ticks: int = 0,
-    scale: int = 4,
+    stamp: str | None = None,
+    cash: int | str | Decimal | None = None,
+    commission: float | str | Decimal | None = None,
+    min_commission: int | str | Decimal | None = None,
+    sell_tax: float | str | Decimal | None = None,
+    slippage_ticks: int | None = None,
+    scale: int | None = None,
+    limit_offset: float | str | Decimal | None = None,
+    max_order_value: float | str | Decimal | None = None,
+    max_position: float | str | Decimal | None = None,
+    max_gross_exposure: float | str | Decimal | None = None,
+    max_orders_per_minute: int | None = None,
 ) -> TradeResult:
-    """Runs `strategy` through the live trading loop on a mock broker; no real order is sent.
+    """Runs `strategy` through the live trading loop, on a mock broker or at a real one.
 
-    The mock market moves through `data` in 15-minute steps without waiting. When the data ends, open orders are
-    withdrawn and positions are kept.
+    On the mock no real order is sent: the market moves through `data` in 15-minute steps without waiting. When the
+    data ends, open orders are withdrawn and positions are kept.
+
+    **At a broker this places orders.** It runs until Ctrl-C, then returns; the open orders stay at the broker. The
+    guide's page on brokers says what each one adds.
 
     Parameters
     ----------
     strategy : object
         As for `backtest()`. Its targets and orders are sent once the handler has returned. `ctx.cash()` is what may
-        still be spent (cash less what open buys reserve), and None in `on_start`.
-    data : mapping of str to frame
-        Symbol to daily bars, as `backtest()` takes them.
+        still be spent, and None in `on_start`.
+    data : mapping of str to frame, or list of str
+        On the mock, symbol to daily bars, as `backtest()` takes them. At a broker, the symbols.
     journal : str or path
-        The file the run writes its orders to; one that holds an earlier run's orders is refused.
+        The file the run writes its orders to. On the mock, one that holds an earlier run's orders is refused. At a
+        broker, give the same file again after a stop or a crash; it belongs to one broker, environment, key and
+        account, so settle what it still waits for before changing the key.
     broker : str
-        "mock", the only broker supported yet.
+        "mock", or one of the library's brokers, such as "kis" or "upbit". `pyatl.login()` stores a broker's login.
+        Without one, where one login is enough, the variables `<BROKER>_<FIELD>` are read, such as `UPBIT_ACCESS_KEY`.
+    env : str
+        At a broker, "demo", the default where it has one. A broker without a demo trades real money: write
+        `env="real"`.
     warmup : int
         How many periods the strategy is shown first, as history: its targets and orders on them are not sent.
     interval : str
-        "1d", the only interval supported yet.
-    stamp, cash, commission, min_commission, sell_tax, slippage_ticks, scale
-        As for `backtest()`.
+        "1d" on the mock; an intraday interval at a broker, such as "1m".
+    stamp, slippage_ticks, scale
+        As for `backtest()`; the mock only.
+    cash, commission, min_commission, sell_tax
+        As for `backtest()` on the mock. At a broker that states no buying power `cash` is required: what a new run may
+        spend, its fees from the other three. A journal that holds a run goes on with that run's own balance.
+    limit_offset : float, str or Decimal
+        Sends a target as a limit this far from its symbol's last close: 0.01 is 1 % above it for a buy and 1 % below
+        for a sell, on the price grid on the safe side. At least 0 and below 0.3. A target equal to the position is sent
+        without a price, and one without a close yet is refused. None: a market order.
+    max_order_value, max_position, max_gross_exposure : float, str or Decimal
+        Limits at a broker: an order's value, a symbol's quantity, and the value of everything held and on order. An
+        order over one is refused, not made smaller. A market order is valued at the last price and may fill above it.
+    max_orders_per_minute : int
+        A limit at a broker.
 
     Returns
     -------
     TradeResult
-        The fills, the orders, and the cash and positions at the end.
+        The orders, the cash and positions at the end, the mock's fills and a broker's open orders.
 
     Raises
     ------
     RuntimeError
-        If the run did not end cleanly.
+        If the run did not end cleanly, or at a broker if an order rests on one of the symbols at the start.
 
     Notes
     -----
-    If a handler raises, or on Ctrl-C, open orders are withdrawn, no handler is called again and the exception is
-    raised. Python delivers Ctrl-C to the main thread only.
+    If a handler raises, the run stops and the exception is raised; on the mock, open orders are withdrawn first, and
+    so they are on Ctrl-C. Python delivers Ctrl-C to the main thread only.
 
-    An order refused by the run's checks or the mock broker, such as a buy above the cash left, is counted in
-    `refused` and not listed in `orders`. So is a target, `buy` or `sell` in `on_stop`: the run is already stopping, and
-    it is not sent.
+    An order refused by the run's checks or the broker, such as a buy above the cash left, is counted in `refused`. So
+    is a target, `buy` or `sell` in `on_stop`: the run is already stopping, and it is not sent.
 
     One order per symbol is sent until it is accounted for. A target waits for that; a `buy` or `sell` is dropped, as is
-    one in `on_start`, and is not counted in `refused`.
+    one in `on_start`, and is not counted in `refused`. `target(symbol, 0)` sells the whole holding, fractions included.
+
+    At a broker:
+
+    - Only a bar that ends after the start may trade; ask for orders in a bar handler, not in `on_start`.
+    - Any order resting on the symbols refuses the start, one of an earlier run too: cancel it by hand.
+      The run may cancel only the orders the broker acknowledged to it: for the run's life where the broker never
+      gives an order's number to another, else for that market day. Any other order on a symbol, and one whose cancel
+      failed, keeps the run from placing on that symbol until the broker no longer lists it.
+    - The run sees only listed orders, so its symbols are its alone: no order by hand, by cmdatl or in an app on them
+      meanwhile. One pyatl run trades at a broker and environment on a computer at a time.
+    - `cash` is the last booked amount: an order shown "accepted" may still need booking on the same journal, even
+      when no order is open.
+    - Not available on Windows.
     """
+    mock_only = {"stamp": stamp, "slippage_ticks": slippage_ticks, "scale": scale}
+    limits = {
+        "max_order_value": max_order_value,
+        "max_position": max_position,
+        "max_gross_exposure": max_gross_exposure,
+    }
+    broker_only = {"env": env, **limits, "max_orders_per_minute": max_orders_per_minute}
+    for name, value in (broker_only if broker == "mock" else mock_only).items():
+        if value is not None:
+            raise ValueError(f"{name} is not for broker={broker!r}")
+    path = os.fspath(journal)
+    exact = {"limit_offset": limit_offset, "cash": cash, "commission": commission}
+    exact |= {"min_commission": min_commission, "sell_tax": sell_tax, **limits}
+    exact = {name: None if value is None else _decimal(value) for name, value in exact.items()}
     if broker != "mock":
-        raise ValueError(f"broker {broker!r} is not supported yet; only 'mock' is")
+        if threading.current_thread() is not threading.main_thread():
+            raise RuntimeError("a run at a broker starts in the main thread, where Python delivers Ctrl-C")
+        brokers = _broker_module()
+        asked = brokers.BrokerRun()
+        for name, value in exact.items():
+            setattr(asked, name, value)
+        asked.broker, asked.env, asked.interval, asked.journal = broker, env, interval, path
+        asked.symbols, asked.warmup, asked.max_orders_per_minute = _symbols(data), warmup, max_orders_per_minute
+        return TradeResult(**brokers.trade(strategy, asked), journal=path)
     if interval != "1d":
-        raise ValueError(f"interval {interval!r} is not supported yet; trade() takes daily bars ('1d')")
+        raise ValueError(f"interval {interval!r} is not supported on the mock; it takes daily bars ('1d')")
     if not data:
         raise ValueError("no series given")
     from . import _live  # not at the top: it may need a shared Boost.JSON, which a backtest does not
 
-    path = os.fspath(journal)
+    stamp, scale = stamp or "open", 4 if scale is None else scale
     series = [_series(symbol, frame, interval, stamp, scale) for symbol, frame in data.items()]
-    settings = _settings(cash, commission, min_commission, sell_tax, slippage_ticks)
-    return TradeResult(**_live.trade(strategy, series, settings, warmup, path), journal=path)
+    costs = (value or 0 for value in (commission, min_commission, sell_tax, slippage_ticks))
+    settings = _settings(100_000_000 if cash is None else cash, *costs)
+    return TradeResult(**_live.trade(strategy, series, settings, warmup, path, exact["limit_offset"]), journal=path)
+
+
+def _symbols(data: Any) -> list[str]:
+    if isinstance(data, (str, Mapping)) or not all(isinstance(symbol, str) for symbol in data):
+        raise TypeError("at a broker, data is a list of symbols")
+    if not data or len(set(data)) != len(data):
+        raise ValueError("at a broker, data is at least one symbol, each given once")
+    return list(data)
+
+
+def _broker_module() -> Any:
+    if sys.platform == "win32":
+        raise RuntimeError("trading at a broker is not available on Windows")
+    try:
+        from . import _brokers  # not at the top: only a run at a broker needs OpenSSL
+    except ImportError as error:
+        raise ImportError("trading at a broker needs OpenSSL's libraries, which could not be loaded") from error
+    return _brokers

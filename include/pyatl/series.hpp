@@ -35,9 +35,6 @@ inline atl::Currency currency() {
 
 inline constexpr atl::Country country = atl::Country::KR;
 
-/** @brief The decimal places prices are quoted in. */
-inline constexpr std::uint8_t price_scale = 0;
-
 /** @brief The tick grid of every symbol. */
 inline const atl::PriceRule& price_rule() {
   static const atl::PriceRule rule = atl::krx::equity_price_rule();
