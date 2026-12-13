@@ -314,11 +314,6 @@ private:
   bool closed_{false};
 };
 
-/** @brief How a read before the run is tried again: cmdatl's `START_RETRIES`. */
-inline constexpr atl::live::StartRetries START_RETRIES{
-  2, std::chrono::seconds(2), std::chrono::seconds(61), std::chrono::seconds(61)
-};
-
 /** @brief Raises what Python's signal handlers raise; takes the GIL itself. */
 inline void raise_signals() {
   nb::gil_scoped_acquire gil;
@@ -343,15 +338,10 @@ template <class Ask>
 auto read_at_start(const std::string& what, Ask ask, atl::live::StartBudget& budget) {
   auto clock = start_clock();
   const auto note = [&what](const atl::live::StartWait& wait) {
-    const auto why = wait.kind_ == atl::live::StartRead::TOKEN ? "the broker's one access token a minute" : "its rate";
-    PySys_FormatStderr(
-      "pyatl: %s was refused for %s; reading again in %lld s\n", what.c_str(), why,
-      static_cast<long long>(wait.wait_.count())
-    );
+    note_start_wait(what, wait);
   };
   auto answer = atl::live::read_at_start(ask, clock, note, budget, START_RETRIES, [] {
-    raise_signals();
-    return false;
+    return false; // the clock raises
   });
   raise_signals(); // so that a failed read does not hide Ctrl-C
   if (!answer.answer_) {
@@ -375,13 +365,14 @@ auto read_at_start(const std::string& what, Ask ask, atl::live::StartBudget& bud
  * @param warmup How many finished bars the strategy sees before the first it may trade on.
  * @param clock_of Called with the run's `Failure&`, returns its clock.
  * @param budget The trading session's start waits already used.
+ * @param market_budget The market session's; may be `budget`.
  * @return The result, which lists the others' orders left on the run's symbols.
  */
 template <class Session, class Market, class ClockOf>
 TradeResult run_steps(
   nb::handle strategy, Session& session, Market& market, const std::string& journal_path, const std::string& scope,
   atl::live::RunSettings settings, int warmup, RunFacts facts, const std::optional<std::string>& limit_offset,
-  ClockOf clock_of, atl::live::StartBudget& budget
+  ClockOf clock_of, atl::live::StartBudget& budget, atl::live::StartBudget& market_budget
 ) {
   if (warmup < 0) {
     throw std::invalid_argument("warmup is 0 or more");
@@ -435,7 +426,7 @@ TradeResult run_steps(
   }
 
   auto ended = trade_live(
-    handlers, failure, pricing, first_trading_end, gate, market, journal, settings, stop, clock,
+    handlers, failure, pricing, first_trading_end, gate, market, journal, settings, stop, clock, &market_budget,
     [&gate](const auto& runner) {
       return gate.others(runner.obligations());
     },

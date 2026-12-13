@@ -38,6 +38,21 @@ inline constexpr std::chrono::hours SETTLE_WITHIN{24};
 /** How often a wait looks for Ctrl-C, in real time. */
 inline constexpr std::chrono::milliseconds INTERRUPT_EVERY{100};
 
+/** How a read before the run is tried again: cmdatl's `START_RETRIES`. */
+inline constexpr atl::live::StartRetries START_RETRIES{
+  2, std::chrono::seconds(2), std::chrono::seconds(61), std::chrono::seconds(61)
+};
+
+/** Notes a wait before a read before the run is tried again; takes the GIL itself. */
+inline void note_start_wait(const std::string& what, const atl::live::StartWait& wait) {
+  nb::gil_scoped_acquire gil;
+  const auto why = wait.kind_ == atl::live::StartRead::TOKEN ? "the broker's one access token a minute" : "its rate";
+  PySys_FormatStderr(
+    "pyatl: %s was refused for %s; reading again in %lld s\n", what.c_str(), why,
+    static_cast<long long>(wait.wait_.count())
+  );
+}
+
 /** Another's order resting on a run's symbol when it ended. */
 struct OpenOrder {
   std::string symbol, side, order_id;
@@ -415,11 +430,30 @@ inline TradeResult trade_result_of(const atl::mock::Market& market, std::string 
   return out;
 }
 
-/** A run's hooks: the cancels refused as another's at the stop, and the run's cash as last booked. */
-template <class Others>
+/** A run's hooks: reference reads tried again, the cancels refused as another's at the stop, and the run's cash. */
+template <class Clock, class Others>
 struct RunHooks : atl::live::RunHooks {
+  Clock& clock;
+  Failure& failure;
+  atl::live::StartBudget* budget; // none: one read
   Others& refused_as_others;
   std::optional<double>& cash;
+
+  template <class Market>
+  auto reference(Market& market, const atl::InstrumentId& id) {
+    atl::live::StartBudget once;
+    const auto read = [&market, &id] {
+      return market.instrument(id);
+    };
+    const auto note = [&id](const atl::live::StartWait& wait) {
+      note_start_wait("reference data for " + id.symbol_, wait);
+    };
+    const auto stopped = [this] {
+      return failure.interrupted() || failure.raised();
+    };
+    const auto retries = budget != nullptr ? START_RETRIES : atl::live::StartRetries{0, {}, {}, {}};
+    return atl::live::read_at_start(read, clock, note, budget != nullptr ? *budget : once, retries, stopped).answer_;
+  }
 
   bool ready() {
     return true;
@@ -447,6 +481,7 @@ struct LiveEnd {
 
 /**
  * Runs `live::trade` with the GIL released: a stop withdraws the run's orders, and the run confirms them.
+ * @param market_budget The market session's start waits; none: a reference is read once.
  * @param others Called with the runner at the stop: how many cancels were refused as another's.
  * @param left Text for an unclean ending's message: what the run left.
  * @throws What the strategy raised, or for an unclean ending.
@@ -455,14 +490,15 @@ template <class Session, class Market, class Clock, class Others, class Rests, c
 LiveEnd trade_live(
   Handlers& handlers, Failure& failure, TargetPricing& pricing, TimePoint first_trading_end, Session& session,
   Market& market, atl::runner::FileJournal& journal, const atl::live::RunSettings& run, atl::runner::StopSource& stop,
-  Clock clock, Others others, Rests nothing_rests, const std::string& what, Left left
+  Clock clock, atl::live::StartBudget* market_budget, Others others, Rests nothing_rests, const std::string& what,
+  Left left
 ) {
   LiveEnd out;
   std::string unclean;
   {
     nb::gil_scoped_release released;
     const auto steps = [&](auto adapter) {
-      RunHooks<Others> hooks{{}, others, out.cash};
+      RunHooks<Clock, Others> hooks{{}, clock, failure, market_budget, others, out.cash};
       return atl::live::trade(session, market, journal, std::move(adapter), run, stop, clock, nothing_rests, hooks);
     };
     try {
@@ -563,7 +599,7 @@ inline TradeResult trade(
   Failure failure(stop, false);
   auto ended = trade_live(
     handlers, failure, pricing, market_settings.start_, session, session, journal, run, stop,
-    TradeClock(mock, ends.back(), failure),
+    TradeClock(mock, ends.back(), failure), nullptr,
     [](const auto&) {
       return std::size_t{0};
     },

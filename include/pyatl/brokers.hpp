@@ -209,11 +209,15 @@ std::string scope_of(
   return scope;
 }
 
-/** @brief Real time, in waits short enough to see Ctrl-C. */
+/** @brief Real time, in waits short enough to see Ctrl-C; the first wait after it returns at once, as cmdatl's. */
 inline auto broker_clock(Failure& failure) {
   return atl::runner::SlicedClock(
-    std::function<bool()>([&failure] {
+    std::function<bool()>([&failure, woke = false]() mutable {
       failure.check_signals();
+      if (!woke && (failure.interrupted() || failure.raised())) {
+        woke = true;
+        return true;
+      }
       return false;
     }),
     INTERRUPT_EVERY
@@ -233,7 +237,8 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
 
   auto run = atl::live::broker_settings<Client>(asked.symbols);
   run.interval_ = parse_interval(asked.interval);
-  if (!atl::BrokerCaps<Client>::supports_interval(run.interval_)) {
+  const bool daily_or_shorter = atl::bar_interval_length(run.interval_) || run.interval_ == atl::BarInterval::ONE_DAY;
+  if (!daily_or_shorter || !atl::BrokerCaps<Client>::supports_interval(run.interval_)) {
     throw std::invalid_argument("interval '" + asked.interval + "' is not available at " + asked.broker);
   }
   run.limits_ = limits_of(asked, atl::BrokerCaps<Client>::has_buying_power, run.currency_);
@@ -262,6 +267,7 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   Sessions sessions(connect(*tls, login, stores), reader ? connect(*tls, *reader, stores) : nullptr);
   atl::live::StartBudget budget;
   budget.token_minute_code_ = Setup::token_minute_code;
+  auto market_budget = budget; // a session's own token minute
   const auto account = read_at_start(
     "the account",
     [&] {
@@ -277,7 +283,8 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   return run_steps(
     strategy, sessions.trading(), sessions.market(), asked.journal,
     scope_of(asked.broker, env, login, account.display_number_), run, asked.warmup,
-    RunFacts{Setup::unique_order_references, market.utc_offset_}, asked.amount("limit_offset"), broker_clock, budget
+    RunFacts{Setup::unique_order_references, market.utc_offset_}, asked.amount("limit_offset"), broker_clock, budget,
+    reader ? market_budget : budget
   );
 }
 

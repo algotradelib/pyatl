@@ -171,7 +171,7 @@ nb::list rehearse(
     atl::live::StartBudget budget;
     out.append(to_dict(run_steps(
       strategy, session, session, journal, "mock:rehearsal", market.run, 1, {unique_references, std::chrono::hours(-4)},
-      "0.05", clock_of, budget
+      "0.05", clock_of, budget, budget
     )));
   }
   return out;
@@ -187,7 +187,7 @@ nb::dict first_decision(nb::handle strategy, const std::vector<Series>& data, in
   atl::live::StartBudget budget;
   return to_dict(run_steps(
     strategy, session, session, journal, "mock:rehearsal", market.run, warmup, {false, std::chrono::hours(-4)}, {},
-    clock_of, budget
+    clock_of, budget, budget
   ));
 }
 
