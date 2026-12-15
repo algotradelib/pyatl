@@ -182,13 +182,13 @@ inline atl::network::ClientStores client_stores() {
   return atl::network::file_stores(*tokens, *calendars);
 }
 
-/** @brief A client paced at one request a second; sends nothing. */
+/** @brief A client at a run's pace (`network::run_paced_client`); sends nothing. */
 template <class Client>
 std::shared_ptr<Client> connect(
   boost::asio::ssl::context& tls, const Login<Client>& login, const atl::network::ClientStores& stores
 ) {
   try {
-    return atl::network::paced_client<Client>(tls, login.config, stores);
+    return atl::network::run_paced_client<Client>(tls, login.config, stores);
   } catch (const std::exception& error) {
     throw std::invalid_argument(std::string(error.what()) + " (login " + login.origin + ")");
   }
