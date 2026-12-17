@@ -154,8 +154,9 @@ private:
  *
  * An order is the run's own while the broker's acknowledgement of its reference to this process lasts: for the process
  * where references are unique, else for the market day on which it was both sent and acknowledged; two listed rows under
- * one reference are neither's. Nothing is placed after `close`, nor on a symbol where another order rests, nor on one
- * whose cancel was refused or failed while a listing still shows that order.
+ * one reference are neither's, nor is a row on another instrument than the acknowledged one. Nothing is placed after
+ * `close`, nor on a symbol where another order rests, nor on one whose cancel was refused or failed while a listing still
+ * shows that order.
  */
 template <class Session, class Clock>
 class Gate {
@@ -217,13 +218,16 @@ public:
 
   /** @brief Whether the run may cancel the order, checked now. */
   bool owns(const Ref& ref) const {
-    const auto rows = std::count_if(listed_.begin(), listed_.end(), [&ref](const Row& row) {
+    const auto matches = [&ref](const Row& row) {
       return row.ref_ == ref;
-    });
+    };
+    const auto row = std::find_if(listed_.begin(), listed_.end(), matches);
     const auto day = today();
-    return rows <= 1 && std::any_of(acknowledged_.begin(), acknowledged_.end(), [&](const Ack& ack) {
-      return ack.ref == ref && ack.proved && (facts_.unique_references || ack.day == day);
-    });
+    return std::count_if(listed_.begin(), listed_.end(), matches) <= 1 &&
+      std::any_of(acknowledged_.begin(), acknowledged_.end(), [&](const Ack& ack) {
+        return ack.ref == ref && ack.proved && (facts_.unique_references || ack.day == day) &&
+          (row == listed_.end() || row->order_.instrument_ == ack.instrument);
+      });
   }
 
   /** @brief Whether a listed order was ever acknowledged to this run, its own or no longer provably so. */
