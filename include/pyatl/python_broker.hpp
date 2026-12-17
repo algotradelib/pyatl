@@ -306,6 +306,10 @@ public:
         nb::arg("time_in_force") = python::name_of(python::times_in_force, request.time_in_force_),
         nb::arg("session") = python::name_of(python::sessions, request.session_)
       );
+    } catch (nb::python_error& unbuilt) {
+      auto unsent = unknown<Placed>("place", unbuilt);
+      unsent.error().reached_broker_ = false;
+      return unsent;
     } catch (const std::exception& unbuilt) {
       return error<Placed>(atl::ErrorCategory::INVALID_ARGUMENT, false, std::string("not sent: ") + unbuilt.what());
     }
@@ -698,9 +702,10 @@ TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const Broker
   using Client = PyClient<WithBuyingPower>;
   using Session = atl::BlockingSession<Client>;
   const auto name = nb::cast<std::string>(broker.attr("name"));
-  if (name.empty() || !std::all_of(name.begin(), name.end(), [](unsigned char letter) {
-        return std::isalnum(letter) != 0 || letter == '-' || letter == '_';
-      })) {
+  const auto plain = [](unsigned char letter) {
+    return std::isalnum(letter) != 0 || letter == '-' || letter == '_';
+  };
+  if (name.empty() || !std::all_of(name.begin(), name.end(), plain)) {
     throw std::invalid_argument("the broker's name is letters, digits, '-' and '_', not '" + name + "'");
   }
   std::string currency;
