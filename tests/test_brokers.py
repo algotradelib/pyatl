@@ -28,6 +28,7 @@ pytestmark = pytest.mark.skipif(_brokers is None, reason="this build or system h
 A, B, C = "005930", "000660", "000270"  # the run trades A and B; C is the account's
 KIS_REAL = {"app_key": "planted-key", "app_secret": "planted-secret", "demo": False}
 KIS_DEMO = KIS_REAL | {"demo": True, "account_number": "12345678"}
+BINANCE_KEY = "MC4CAQAwBQYDK2VwBCIEIIJEYWtGBrhACmb9Dvy+qa8WEf0lQOl1s4CLIAB9m89u"  # Binance's published example
 
 
 @pytest.fixture(autouse=True)
@@ -271,9 +272,8 @@ def test_every_broker_stores_each_login_it_takes(stored, monkeypatch):
                 _, prompts = _brokers.login_prompts(broker, env)
             except ValueError:
                 continue
-            answers = [
-                "" if "Enter" in prompt else "/key.pem" if "path" in prompt else "12345678" for prompt in prompts
-            ]
+            key = BINANCE_KEY if broker == "binance" else "12345678"
+            answers = ["" if "Enter" in prompt else key if prompt == "secret key" else "12345678" for prompt in prompts]
             typed = iter(answers)
             monkeypatch.setattr(getpass, "getpass", lambda prompt, typed=typed: next(typed))
             pyatl.login(broker, env)
