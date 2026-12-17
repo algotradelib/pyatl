@@ -132,7 +132,8 @@ result = pyatl.trade(Hold(), ["005930"], broker=MyBroker(), interval="1m", journ
   Anything else they raise or return is an unknown outcome: the journal records it, and the run holds the symbol until the order list or the history settles it.
 - `Refused` with `retry_after` is a refusal for the broker's rate: no method is called until then.
   pyatl holds no other call; a broker with a request limit keeps to it itself.
-- Ctrl-C during a method is the run's: a read fails, a place or a cancel is an unknown outcome, and the run stops and withdraws its orders.
+- Ctrl-C during a method is the run's: a read fails, a place or a cancel is an unknown outcome, and the run stops and withdraws the orders the broker acknowledged.
+  An order whose place had an unknown outcome and still rests is not withdrawn: Ctrl-C raises, naming it; cancel it by hand.
 - A reference names one order of the account for the market day, the same `str` everywhere.
   With `unique_order_references = True` it names that order for good, and the run may cancel it on a later day too.
 - The journal belongs to the broker's `name`, `env` and the account number from `connect`.
