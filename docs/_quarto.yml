@@ -70,6 +70,18 @@ quartodoc:
         - trade
         - TradeResult
         - login
+    - title: Your own broker
+      desc: "A broker written in Python, and the types its methods take and return."
+      contents:
+        - Broker
+        - Market
+        - Quote
+        - Position
+        - Instrument
+        - Order
+        - OpenOrder
+        - PastOrder
+        - Refused
     - title: Strategy interface
       desc: "What a strategy handler receives."
       contents:

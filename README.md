@@ -46,7 +46,7 @@ pip install git+https://github.com/algotradelib/pyatl.git
 
 ## Status
 
-Early: it backtests Korean (KRX) stocks in whole shares; trading at a broker is new and runs on Linux and macOS.
+Early: it backtests Korean (KRX) stocks in whole shares; trading at a broker, one of the library's or one written in Python, is new and runs on Linux and macOS.
 
 ## Acknowledgements
 

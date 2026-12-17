@@ -94,3 +94,47 @@ A broker without a demo trades real money, and only with `env="real"` written ou
   `pyatl.login()` takes the key's whole base64 body if it fits on one line; otherwise its full PEM text goes through `BINANCE_SECRET_KEY`.
 - A limit is good until cancelled, but an order's number may come back on another day: one resting past 00:00 UTC is no longer the run's.
   Ctrl-C then raises, naming it; cancel it by hand.
+
+## Your own broker
+
+`broker=` also takes an object: a broker written in Python, such as one around a broker's own Python SDK.
+Subclass `pyatl.Broker` and give it the methods its reference lists; nothing is compiled.
+
+```python
+from decimal import Decimal
+
+import pyatl
+
+
+class MyBroker(pyatl.Broker):
+    name = "mybroker"
+    market = pyatl.Market(country="KR", venue="KRX", currency="KRW", open="09:00", close="15:30", utc_offset="+09:00")
+    intervals = ("1m", "1d")
+
+    def connect(self, env): ...  # logs in; returns the account's number
+    def quote(self, symbol): ...  # pyatl.Quote(price=Decimal("71200"))
+    def bars(self, symbol, interval, count): ...  # a frame of time, open, high, low, close, volume
+    def holdings(self): ...  # [pyatl.Position(...)]
+    def buying_power(self): ...  # optional: Decimal("1000000")
+    def instrument(self, symbol): ...  # pyatl.Instrument(...)
+    def place(self, order): ...  # the order's reference, a str
+    def cancel(self, reference, order): ...  # None once accepted
+    def working_orders(self): ...  # [pyatl.OpenOrder(...)]
+    def order_history(self, start, end): ...  # [pyatl.PastOrder(...)]
+
+
+result = pyatl.trade(Hold(), ["005930"], broker=MyBroker(), interval="1m", journal="mybroker-demo.jsonl")
+```
+
+- A missing method, an `env` other than "demo" or "real", or `intervals` without "1d" refuses the start before `connect`.
+- Without `buying_power`, the run needs `cash=`.
+- `place` and `cancel` raise `pyatl.Refused` only where the broker's document says the order was declined.
+  Anything else they raise or return is an unknown outcome: the journal records it, and the run holds the symbol until the order list or the history settles it.
+- `Refused` with `retry_after` is a refusal for the broker's rate: no method is called until then.
+  pyatl holds no other call; a broker with a request limit keeps to it itself.
+- Ctrl-C during a method is the run's: a read fails, a place or a cancel is an unknown outcome, and the run stops and withdraws its orders.
+- A reference names one order of the account for the market day, the same `str` everywhere.
+  With `unique_order_references = True` it names that order for good, and the run may cancel it on a later day too.
+- The journal belongs to the broker's `name`, `env` and the account number from `connect`.
+- The broker takes limit and market orders, in the regular session, without a client order id; no replacement, partial cancel or order stream.
+- The run checks the market day with the daily bar, every minute, within the stated hours.
