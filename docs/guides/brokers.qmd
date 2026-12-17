@@ -127,7 +127,7 @@ result = pyatl.trade(Hold(), ["005930"], broker=MyBroker(), interval="1m", journ
 ```
 
 - A missing method, an `env` other than "demo" or "real", or `intervals` without "1d" refuses the start before `connect`.
-- Without `buying_power`, the run needs `cash=`.
+- Without `buying_power`, the run needs `cash=`, and every buy a limit: give `limit_offset`, or `limit=` to `buy`.
 - `place` and `cancel` raise `pyatl.Refused` only where the broker's document says the order was declined.
   Anything else they raise or return is an unknown outcome: the journal records it, and the run holds the symbol until the order list or the history settles it.
 - `Refused` with `retry_after` is a refusal for the broker's rate: no method is called until then.
