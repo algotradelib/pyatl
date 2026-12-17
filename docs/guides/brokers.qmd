@@ -90,6 +90,7 @@ A broker without a demo trades real money, and only with `env="real"` written ou
 
 ### Binance (`binance`)
 
-- The testnet only (`env="demo"`); the login is an API key and the path of its Ed25519 private key.
+- The testnet only (`env="demo"`); the login is an API key and its Ed25519 private key.
+  `pyatl.login()` takes the key's whole base64 body if it fits on one line; otherwise its full PEM text goes through `BINANCE_SECRET_KEY`.
 - A limit is good until cancelled, but an order's number may come back on another day: one resting past 00:00 UTC is no longer the run's.
   Ctrl-C then raises, naming it; cancel it by hand.
