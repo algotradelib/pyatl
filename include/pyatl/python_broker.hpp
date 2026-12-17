@@ -241,6 +241,14 @@ public:
         out.currency_ = currency_;
         const auto count = static_cast<std::size_t>(std::max(query.count_, 0));
         out.bars_.assign(series.bars.end() - std::min(count, series.bars.size()), series.bars.end());
+        for (auto& bar : out.bars_) {
+          if (bar.open_) {
+            bar.open_ = atl::decimal_normalized(*bar.open_);
+          }
+          for (auto* value : {&bar.high_, &bar.low_, &bar.close_, &bar.volume_}) {
+            *value = atl::decimal_normalized(*value);
+          }
+        }
         out.received_at_ = now_();
         return out;
       },
@@ -365,7 +373,13 @@ public:
 
   atl::Result<atl::OrderPage> order_history(const atl::Date& start, const atl::Date& end) {
     nb::gil_scoped_acquire gil;
-    const nb::object from = date_(start.year_, start.month_, start.day_), to = date_(end.year_, end.month_, end.day_);
+    nb::object from, to;
+    try {
+      from = date_(start.year_, start.month_, start.day_);
+      to = date_(end.year_, end.month_, end.day_);
+    } catch (nb::python_error& unbuilt) {
+      return unknown<atl::OrderPage>("order_history", unbuilt);
+    }
     return ask<atl::OrderPage>(
       "order_history", order_history_,
       [&](nb::handle answer) {
@@ -405,6 +419,8 @@ private:
         }
       }
       return unknown<T>(what, raised);
+    } catch (const std::exception& raised) {
+      return error<T>(atl::ErrorCategory::PROTOCOL, true, std::string(what) + ": " + raised.what());
     }
     try {
       return atl::Result<T>(convert(answer));
