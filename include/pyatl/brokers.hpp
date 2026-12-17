@@ -210,15 +210,6 @@ std::string scope_of(
   return scope;
 }
 
-/** @brief Real time, in waits short enough to see Ctrl-C; the first wait after it returns at once, as cmdatl's. */
-inline auto broker_clock(Failure& failure) {
-  auto signalled = [&failure] {
-    failure.check_signals();
-    return failure.interrupted() || failure.raised();
-  };
-  return atl::runner::SlicedClock(atl::runner::WakeOnce<decltype(signalled)>{signalled}, INTERRUPT_EVERY);
-}
-
 /** @brief Trades at `Client`'s broker until a stop. **This places orders.** Call it with the GIL held. */
 template <class Client>
 TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
@@ -230,28 +221,10 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   constexpr auto market = *Setup::market;
   const auto env = env_of<Client>(asked.broker, asked.env, false);
 
-  atl::live::RunSettings run;
-  run.interval_ = parse_interval(asked.interval);
-  const bool daily_or_shorter = atl::bar_interval_length(run.interval_) || run.interval_ == atl::BarInterval::ONE_DAY;
-  if (!daily_or_shorter || !atl::BrokerCaps<Client>::supports_interval(run.interval_)) {
-    throw std::invalid_argument("interval '" + asked.interval + "' is not available at " + asked.broker);
-  }
-  for (const auto& symbol : asked.symbols) {
-    run.universe_.push_back(atl::InstrumentId{market.country_, market.venue_, symbol});
-  }
-  run.country_ = market.country_;
-  run.currency_ = atl::Currency(std::string(market.currency_));
-  run.window_ = atl::live::session_window(market);
+  auto run = broker_settings(
+    asked, asked.broker, market, atl::BrokerCaps<Client>::has_buying_power, atl::BrokerCaps<Client>::supports_interval
+  );
   run.default_route_ = Setup::requires_order_venue ? market.order_venue_ : atl::Venue::UNSPECIFIED;
-  run.limits_ = limits_of(asked, atl::BrokerCaps<Client>::has_buying_power, run.currency_);
-  // cmdatl's cadences and closing.
-  run.schedule_.tick_ = std::chrono::seconds(10);
-  run.schedule_.holdings_ = run.schedule_.working_orders_ = run.schedule_.buying_power_ = std::chrono::seconds(10);
-  run.schedule_.bars_ = atl::bar_interval_length(run.interval_) ? std::chrono::seconds(10) : std::chrono::seconds(60);
-  run.schedule_.data_ = std::chrono::seconds(60);
-  run.closing_wait_ = std::chrono::seconds(30);
-  run.final_rounds_ = 20;
-  run.final_step_ = std::chrono::seconds(3);
   if (atl::live::ProvesTradingDay<typename Sessions::MarketSession>::value) {
     run.schedule_.calendar_ = std::chrono::minutes(1);
   }
@@ -261,9 +234,7 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   if (split_login<Client>) {
     reader = find_login<Client>(asked.broker, "real");
   }
-  const RunLock lock(
-    asked.lock_folder.empty() ? lock_folder() : std::filesystem::path(asked.lock_folder), asked.broker + "-" + env
-  );
+  const RunLock lock(lock_folder_of(asked), asked.broker + "-" + env);
   const auto tls = atl::network::verified_tls();
   const auto stores = client_stores();
   Sessions sessions(connect(*tls, login, stores), reader ? connect(*tls, *reader, stores) : nullptr);
@@ -285,8 +256,11 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   return run_steps(
     strategy, sessions.trading(), sessions.market(), asked.journal,
     scope_of(asked.broker, env, login, account.display_number_), run, asked.warmup,
-    RunFacts{Setup::unique_order_references, market.utc_offset_}, asked.amount("limit_offset"), broker_clock, budget,
-    reader ? market_budget : budget
+    RunFacts{Setup::unique_order_references, market.utc_offset_}, asked.amount("limit_offset"),
+    [](Failure& failure) {
+      return broker_clock(failure);
+    },
+    budget, reader ? market_budget : budget
   );
 }
 

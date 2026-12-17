@@ -22,11 +22,13 @@
 #include <cstring>
 #include <exception>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <optional>
 #include <ratio>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -92,6 +94,39 @@ inline atl::strategy::RiskLimits limits_of(const BrokerRun& asked, bool states_b
   return limits;
 }
 
+/**
+ * @brief A run's settings at `broker`, which trades `market`, with cmdatl's cadences and closing.
+ * @param supported Whether the broker gives bars of an interval.
+ * @throws std::invalid_argument for an interval it does not give or longer than a day, and as `limits_of`.
+ */
+template <class Supported>
+atl::live::RunSettings broker_settings(
+  const BrokerRun& asked, const std::string& broker, const atl::BrokerMarket& market, bool states_buying_power,
+  Supported supported
+) {
+  atl::live::RunSettings run;
+  run.interval_ = parse_interval(asked.interval);
+  const bool daily_or_shorter = atl::bar_interval_length(run.interval_) || run.interval_ == atl::BarInterval::ONE_DAY;
+  if (!daily_or_shorter || !supported(run.interval_)) {
+    throw std::invalid_argument("interval '" + asked.interval + "' is not available at " + broker);
+  }
+  for (const auto& symbol : asked.symbols) {
+    run.universe_.push_back(atl::InstrumentId{market.country_, market.venue_, symbol});
+  }
+  run.country_ = market.country_;
+  run.currency_ = atl::Currency(std::string(market.currency_));
+  run.window_ = atl::live::session_window(market);
+  run.limits_ = limits_of(asked, states_buying_power, run.currency_);
+  run.schedule_.tick_ = std::chrono::seconds(10);
+  run.schedule_.holdings_ = run.schedule_.working_orders_ = run.schedule_.buying_power_ = std::chrono::seconds(10);
+  run.schedule_.bars_ = atl::bar_interval_length(run.interval_) ? std::chrono::seconds(10) : std::chrono::seconds(60);
+  run.schedule_.data_ = std::chrono::seconds(60);
+  run.closing_wait_ = std::chrono::seconds(30);
+  run.final_rounds_ = 20;
+  run.final_step_ = std::chrono::seconds(3);
+  return run;
+}
+
 /** @brief Makes `folder`, its missing parts for this user alone. @throws std::runtime_error unless it is theirs alone. */
 inline void private_folder(const std::filesystem::path& folder) {
   if (const int error = atl::network::make_private_folders(folder)) {
@@ -119,6 +154,11 @@ inline std::filesystem::path lock_folder() {
     throw std::runtime_error("the account database names no absolute home folder for this user");
   }
   return std::filesystem::path(user->pw_dir) / ".local/state/pyatl";
+}
+
+/** @brief The lock folder a run asked for, else `lock_folder()`. */
+inline std::filesystem::path lock_folder_of(const BrokerRun& asked) {
+  return asked.lock_folder.empty() ? lock_folder() : std::filesystem::path(asked.lock_folder);
 }
 
 /** @brief Held by one run at a time; the file stays. @throws std::runtime_error at once if another run holds it. */
@@ -341,6 +381,30 @@ inline void raise_signals() {
   if (PyErr_CheckSignals() != 0) {
     throw nb::python_error();
   }
+}
+
+/** @brief Where a run at a broker reads the time and waits: real time, unless a test gives its own. */
+struct RunTime {
+  std::function<TimePoint()> now = [] {
+    return std::chrono::system_clock::now();
+  };
+  std::function<std::chrono::steady_clock::time_point()> monotonic = [] {
+    return std::chrono::steady_clock::now();
+  };
+  std::function<void(std::chrono::nanoseconds)> sleep = [](std::chrono::nanoseconds duration) {
+    std::this_thread::sleep_for(duration);
+  };
+};
+
+/** @brief `time`, in waits short enough to see Ctrl-C; the first wait after it returns at once, as cmdatl's. */
+inline auto broker_clock(Failure& failure, const RunTime& time = {}) {
+  auto signalled = [&failure] {
+    failure.check_signals();
+    return failure.interrupted() || failure.raised();
+  };
+  return atl::runner::SlicedClock(
+    atl::runner::WakeOnce<decltype(signalled)>{signalled}, INTERRUPT_EVERY, time.now, time.monotonic, time.sleep
+  );
 }
 
 /** @brief Real time for the reads before the run, where Ctrl-C raises. */
