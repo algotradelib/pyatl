@@ -1,7 +1,8 @@
-// The run at a broker, rehearsed on the mock broker; built by test_brokers.py.
+// The run at a broker, rehearsed on the mock broker and on fast time; built by the tests (conftest.py).
 #include "result.hpp"
 
 #include <pyatl/live.hpp>
+#include <pyatl/python_broker.hpp>
 #include <pyatl/steps.hpp>
 
 #include <nanobind/stl/optional.h>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -306,6 +308,38 @@ std::vector<bool> gate_steps(const std::vector<Series>& data) {
   return out;
 }
 
+/** `trade_python` on time that moves only when the run waits: each wait calls `broker.tick(ns)`; Ctrl-C at `stop`. */
+nb::dict python_broker(
+  nb::handle strategy, nb::handle broker, const BrokerRun& asked, std::int64_t start, std::int64_t stop
+) {
+  const auto now = std::make_shared<TimePoint>(from_ns(start));
+  RunTime time;
+  time.now = [now] {
+    return *now;
+  };
+  time.monotonic = [now] {
+    return std::chrono::steady_clock::time_point(
+      std::chrono::duration_cast<std::chrono::steady_clock::duration>(now->time_since_epoch())
+    );
+  };
+  time.sleep = [now, broker, last = from_ns(stop), pressed = false](std::chrono::nanoseconds duration) mutable {
+    if (last + SETTLE_WITHIN < *now) {
+      throw std::runtime_error("the run did not end within a day of Ctrl-C");
+    }
+    *now += std::chrono::duration_cast<TimePoint::duration>(duration);
+    nb::gil_scoped_acquire gil;
+    try {
+      broker.attr("tick")(to_ns(*now));
+    } catch (const std::exception& error) {
+      throw std::runtime_error(error.what());
+    }
+    if (last <= *now && !std::exchange(pressed, true)) {
+      PyErr_SetInterrupt();
+    }
+  };
+  return to_dict(trade_python(strategy, broker, asked, time));
+}
+
 } // namespace
 } // namespace pyatl
 
@@ -314,4 +348,5 @@ NB_MODULE(rehearsal, m) {
   m.def("gate_steps", &pyatl::gate_steps);
   m.def("first_decision", &pyatl::first_decision);
   m.def("interrupted", &pyatl::interrupted);
+  m.def("python_broker", &pyatl::python_broker);
 }

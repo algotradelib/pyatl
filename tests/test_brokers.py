@@ -1,18 +1,14 @@
 """The run at a broker, rehearsed on the mock broker, and the logins, the lock and the journal's scope, offline."""
 
 import getpass
-import importlib.util
 import json
 import os
-import shutil
 import signal
-import subprocess
 import sys
 import traceback
 from pathlib import Path
 from types import SimpleNamespace
 
-import nanobind
 import numpy as np
 import pytest
 
@@ -97,23 +93,8 @@ def stop(ctx):
 
 
 @pytest.fixture(scope="module")
-def rehearse(tmp_path_factory):
+def rehearse(rehearsal):
     """Runs (strategy, journal[, fault]) in turn on hourly bars; step 2 is the first that trades, step 3 a new day."""
-    if shutil.which("cmake") is None:
-        pytest.skip("needs CMake")
-    build = tmp_path_factory.mktemp("rehearsal")
-    command = ["cmake", "-S", Path(__file__).parent / "rehearsal", "-B", build, "-DCMAKE_BUILD_TYPE=Release"]
-    command += [f"-DPython_EXECUTABLE={sys.executable}", f"-Dnanobind_DIR={nanobind.cmake_dir()}"]
-    configured = subprocess.run(command, capture_output=True, text=True, check=False)
-    if "no installed algotradelib" in configured.stderr:
-        pytest.skip("no installed algotradelib")
-    assert configured.returncode == 0, configured.stderr
-    subprocess.run(["cmake", "--build", build, "--config", "Release", "--parallel", "2"], check=True)
-    (module,) = (path for path in build.rglob("rehearsal*") if path.suffix in (".so", ".pyd"))
-    spec = importlib.util.spec_from_file_location("rehearsal", module)
-    rehearsal = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(rehearsal)
-
     close = 100.0 + np.arange(9)
     bars = {"time": np.datetime64("2024-01-02T00", "ns") + np.arange(9) * np.timedelta64(1, "h")}
     bars |= {"open": close, "high": close, "low": close, "close": close, "volume": close}
