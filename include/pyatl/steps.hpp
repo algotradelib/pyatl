@@ -500,13 +500,21 @@ TradeResult run_steps(
     }
     return found;
   };
-  (void)read_at_start(
-    "the broker's orders",
-    [&] {
-      return gate.working_orders();
-    },
-    budget
-  );
+  try {
+    (void)read_at_start(
+      "the broker's orders",
+      [&] {
+        return gate.working_orders();
+      },
+      budget
+    );
+  } catch (const std::exception&) {
+    if (failure.interrupted()) { // a broker written in Python kept Ctrl-C from its own call
+      PyErr_SetNone(PyExc_KeyboardInterrupt);
+      throw nb::python_error();
+    }
+    throw;
+  }
   for (const auto& order : on_symbols()) {
     throw std::runtime_error(
       "an order rests on " + order.symbol + " (order id " + order.order_id + "): cancel it, then start again"

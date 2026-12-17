@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Any
 
 from ._backtest import _decimal, _series, _settings
+from ._broker import Broker
 
 
 @dataclass(frozen=True)
@@ -58,7 +59,7 @@ def trade(
     data: Mapping[str, Any] | Sequence[str],
     *,
     journal: str | os.PathLike[str],
-    broker: str = "mock",
+    broker: str | Broker = "mock",
     env: str | None = None,
     warmup: int = 0,
     interval: str = "1d",
@@ -94,12 +95,13 @@ def trade(
         The file the run writes its orders to. On the mock, one that holds an earlier run's orders is refused. At a
         broker, give the same file again after a stop or a crash; it belongs to one broker, environment, key and
         account, so settle what it still waits for before changing the key.
-    broker : str
+    broker : str or Broker
         "mock", or one of the library's brokers, such as "kis" or "upbit". `pyatl.login()` stores a broker's login.
         Without one, where one login is enough, the variables `<BROKER>_<FIELD>` are read, such as `UPBIT_ACCESS_KEY`.
+        Or a broker written in Python, such as `MyBroker()` (`Broker`).
     env : str
         At a broker, "demo", the default where it has one. A broker without a demo trades real money: write
-        `env="real"`.
+        `env="real"`. A broker written in Python is given "demo", the default, or "real".
     warmup : int
         How many periods the strategy is shown first, as history: its targets and orders on them are not sent.
     interval : str
@@ -176,8 +178,11 @@ def trade(
         brokers = _broker_module()
         asked = brokers.BrokerRun()
         asked.amounts = {name: value for name, value in exact.items() if value is not None}
-        asked.broker, asked.env, asked.interval, asked.journal = broker, env, interval, path
+        asked.env, asked.interval, asked.journal = env, interval, path
         asked.symbols, asked.warmup, asked.max_orders_per_minute = _symbols(data), warmup, max_orders_per_minute
+        if not isinstance(broker, str):
+            return TradeResult(**brokers.trade_python(strategy, broker, asked), journal=path)
+        asked.broker = broker
         return TradeResult(**brokers.trade(strategy, asked), journal=path)
     if interval != "1d":
         raise ValueError(f"interval {interval!r} is not supported on the mock; it takes daily bars ('1d')")

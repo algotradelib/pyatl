@@ -1,7 +1,8 @@
-// pyatl._brokers: a run at one of the library's brokers, and the checks of its login. POSIX only.
+// pyatl._brokers: a run at one of the library's brokers or at one written in Python, and the checks of a login. POSIX only.
 #include "result.hpp"
 
 #include <pyatl/brokers.hpp>
+#include <pyatl/python_broker.hpp>
 
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/optional.h>
@@ -33,6 +34,13 @@ NB_MODULE(_brokers, m) {
       return pyatl::to_dict(pyatl::trade_at_broker(strategy, asked));
     },
     "strategy"_a, "asked"_a
+  );
+  m.def(
+    "trade_python",
+    [](nb::handle strategy, nb::handle broker, const pyatl::BrokerRun& asked) {
+      return pyatl::to_dict(pyatl::trade_python(strategy, broker, asked));
+    },
+    "strategy"_a, "broker"_a, "asked"_a
   );
   m.def("names", &pyatl::broker_names);
   m.def("lock_folder", [] {
