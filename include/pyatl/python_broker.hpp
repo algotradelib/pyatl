@@ -29,19 +29,6 @@
 
 namespace pyatl {
 
-/** @brief The tag of a broker written in Python. */
-struct PythonBroker {
-  static constexpr std::string_view name = "python";
-};
-
-/** @brief A Python broker's account and configuration: the object holds both. */
-struct PythonAccount {};
-
-/** @brief A cancellation: the order's reference. */
-struct PythonCancel {
-  std::string reference;
-};
-
 namespace python {
 
 template <class Enum, std::size_t N>
@@ -144,29 +131,28 @@ inline atl::BrokerMarket market_of(nb::handle broker, std::string& currency) {
 } // namespace python
 
 /**
- * @brief A broker written in Python: calls the object's methods, taking the GIL for each, and converts their answers.
+ * @brief A broker written in Python, as `adapter::BasicBroker`'s operations: calls the object's methods, taking the GIL
+ *   for each, and converts their answers.
  *
  * `Refused` raised by a method is the broker's refusal; any other exception, and an answer that does not convert, is
  * `PROTOCOL` with `reached_broker_`: a failed read, or for a write an unknown outcome. A `KeyboardInterrupt` is that too,
- * and is kept in the run's `Failure`. After a `Refused` with `retry_after` no method is called until then.
+ * and is kept in the run's `Failure`. Each method checks the hold just before calling Python.
  * @tparam WithBuyingPower Whether the object has `buying_power()`.
  */
 template <bool WithBuyingPower>
-class PyClient {
+class PyOperations {
 public:
-  using Placed = atl::PlacedOrder<PythonBroker>;
+  static constexpr std::string_view name = "python";
+  static constexpr bool has_buying_power = WithBuyingPower;
+  static constexpr bool unique_order_references = false; // the runs send day orders; the gate reads the broker's own
 
   /**
    * @brief Looks up the object's methods; calls none. Use and destroy it with the GIL held, but for the calls below.
    * @param now The clock answers are stamped with.
    * @throws nb::type_error naming a missing method.
    */
-  PyClient(nb::handle broker, const atl::BrokerMarket& market, std::function<TimePoint()> now)
-  : country_(market.country_),
-    venue_(market.venue_),
-    currency_(std::string(market.currency_)),
-    now_(std::move(now)),
-    limiter_(atl::network::RateLimitBudget{1, 1, 0}) {
+  PyOperations(nb::handle broker, const atl::BrokerMarket& market, std::function<TimePoint()> now)
+  : country_(market.country_), venue_(market.venue_), currency_(std::string(market.currency_)), now_(std::move(now)) {
     const auto method = [&broker](const char* name) {
       if (!nb::hasattr(broker, name)) {
         throw nb::type_error(("the broker has no method " + std::string(name)).c_str());
@@ -209,13 +195,9 @@ public:
     failure_ = &failure;
   }
 
-  const atl::network::RateLimitStats* stats() const noexcept {
-    return &limiter_.stats();
-  }
-
-  atl::Result<atl::QuoteSnapshot> quote(const atl::InstrumentId& id) {
+  atl::Result<atl::QuoteSnapshot> quote(const atl::InstrumentId& id, const atl::adapter::HoldCheck& held) {
     return ask<atl::QuoteSnapshot>(
-      "quote", quote_,
+      "quote", held, quote_,
       [&](nb::handle answer) {
         atl::QuoteSnapshot quote;
         quote.instrument_ = id;
@@ -228,10 +210,10 @@ public:
     );
   }
 
-  atl::Result<atl::BarSeries> bars(const atl::BarQuery& query) {
+  atl::Result<atl::BarSeries> bars(const atl::BarQuery& query, const atl::adapter::HoldCheck& held) {
     const std::string interval(atl::bar_interval_name(query.interval_));
     return ask<atl::BarSeries>(
-      "bars", bars_,
+      "bars", held, bars_,
       [&](nb::handle answer) {
         auto series = nb::cast<Series>(series_(query.instrument_.symbol_, answer, interval, "open", 8));
         atl::BarSeries out;
@@ -256,8 +238,8 @@ public:
     );
   }
 
-  atl::Result<atl::HoldingsSnapshot> holdings() {
-    return ask<atl::HoldingsSnapshot>("holdings", holdings_, [&](nb::handle answer) {
+  atl::Result<atl::HoldingsSnapshot> holdings(const atl::adapter::HoldCheck& held) {
+    return ask<atl::HoldingsSnapshot>("holdings", held, holdings_, [&](nb::handle answer) {
       atl::HoldingsSnapshot holdings;
       for (nb::handle row : answer) {
         atl::HoldingPosition position;
@@ -274,15 +256,15 @@ public:
     });
   }
 
-  atl::Result<atl::BuyingPower> buying_power(const atl::Currency& currency) {
-    return ask<atl::BuyingPower>("buying_power", buying_power_, [&](nb::handle answer) {
+  atl::Result<atl::BuyingPower> buying_power(const atl::Currency& currency, const atl::adapter::HoldCheck& held) {
+    return ask<atl::BuyingPower>("buying_power", held, buying_power_, [&](nb::handle answer) {
       return atl::BuyingPower{atl::Money{amount(answer, "buying power"), currency}, now_()};
     });
   }
 
-  atl::Result<atl::Instrument> instrument(const atl::InstrumentId& id) {
+  atl::Result<atl::Instrument> instrument(const atl::InstrumentId& id, const atl::adapter::HoldCheck& held) {
     return ask<atl::Instrument>(
-      "instrument", instrument_,
+      "instrument", held, instrument_,
       [&](nb::handle answer) {
         atl::Instrument out;
         out.id_ = id;
@@ -301,7 +283,7 @@ public:
     );
   }
 
-  atl::Result<Placed> place(const atl::OrderRequest& request) {
+  atl::Result<std::string> place(const atl::OrderRequest& request, const atl::adapter::HoldCheck& held) {
     nb::gil_scoped_acquire gil;
     nb::object order;
     try {
@@ -315,96 +297,85 @@ public:
         nb::arg("session") = python::name_of(python::sessions, request.session_)
       );
     } catch (nb::python_error& unbuilt) {
-      auto unsent = unknown<Placed>("place", unbuilt);
+      auto unsent = unknown<std::string>("place", unbuilt);
       unsent.error().reached_broker_ = false;
       return unsent;
     } catch (const std::exception& unbuilt) {
-      return error<Placed>(atl::ErrorCategory::INVALID_ARGUMENT, false, std::string("not sent: ") + unbuilt.what());
+      return error(atl::ErrorCategory::INVALID_ARGUMENT, false, std::string("not sent: ") + unbuilt.what());
     }
-    auto placed = ask<Placed>(
-      "place", place_,
-      [&](nb::handle answer) {
+    auto reference = ask<std::string>(
+      "place", held, place_,
+      [](nb::handle answer) {
         if (!nb::isinstance<nb::str>(answer) || nb::cast<std::string>(answer).empty()) {
           throw std::invalid_argument("place returns the order's reference, a non-empty str");
         }
-        return placed_as(nb::cast<std::string>(answer));
+        return nb::cast<std::string>(answer);
       },
       order
     );
-    if (placed) {
-      orders_[placed.value().ref_.primary_] = order;
+    if (reference) {
+      orders_[reference.value()] = order;
     }
-    return placed;
+    return reference;
   }
 
-  atl::Result<Placed> cancel(const PythonCancel& cancel) {
+  std::optional<atl::BrokerError> cancel(
+    const std::string& reference, const atl::OrderRequest&, const atl::adapter::HoldCheck& held
+  ) {
     nb::gil_scoped_acquire gil;
-    const auto order = orders_.find(cancel.reference);
+    const auto order = orders_.find(reference);
     if (order == orders_.end()) {
-      return error<Placed>(
-        atl::ErrorCategory::INVALID_ARGUMENT, false, "not sent: the order was not placed by this run"
-      );
+      return error(atl::ErrorCategory::INVALID_ARGUMENT, false, "not sent: the order was not placed by this run");
     }
-    return ask<Placed>(
-      "cancel", cancel_,
-      [&](nb::handle answer) {
+    auto cancelled = ask<bool>(
+      "cancel", held, cancel_,
+      [](nb::handle answer) {
         if (!answer.is_none()) {
           throw std::invalid_argument("cancel returns None once the broker accepts it");
         }
-        return placed_as(cancel.reference);
+        return true;
       },
-      cancel.reference, order->second
+      reference, order->second
     );
+    return cancelled ? std::nullopt : std::optional(std::move(cancelled.error()));
   }
 
-  atl::Result<atl::WorkingOrders<PythonBroker>> working_orders() {
-    return ask<atl::WorkingOrders<PythonBroker>>("working_orders", working_orders_, [&](nb::handle answer) {
-      atl::WorkingOrders<PythonBroker> out;
-      for (nb::handle row : answer) {
-        atl::WorkingOrder<PythonBroker> listed;
-        listed.order_ = order_of(row);
-        listed.ref_.primary_ = listed.order_.order_id_;
-        out.orders_.push_back(std::move(listed));
-      }
-      out.received_at_ = now_();
-      return out;
+  atl::Result<std::vector<atl::OrderSnapshot>> working_orders(const atl::adapter::HoldCheck& held) {
+    return ask<std::vector<atl::OrderSnapshot>>("working_orders", held, working_orders_, [&](nb::handle answer) {
+      return orders_of(answer);
     });
   }
 
-  atl::Result<atl::OrderPage> order_history(const atl::Date& start, const atl::Date& end) {
+  atl::Result<std::vector<atl::OrderSnapshot>> order_history(
+    const atl::Date& start, const atl::Date& end, const atl::adapter::HoldCheck& held
+  ) {
     nb::gil_scoped_acquire gil;
     nb::object from, to;
     try {
       from = date_(start.year_, start.month_, start.day_);
       to = date_(end.year_, end.month_, end.day_);
     } catch (nb::python_error& unbuilt) {
-      return unknown<atl::OrderPage>("order_history", unbuilt);
+      return unknown<std::vector<atl::OrderSnapshot>>("order_history", unbuilt);
     }
-    return ask<atl::OrderPage>(
-      "order_history", order_history_,
+    return ask<std::vector<atl::OrderSnapshot>>(
+      "order_history", held, order_history_,
       [&](nb::handle answer) {
-        atl::OrderPage out;
-        for (nb::handle row : answer) {
-          out.orders_.push_back(order_of(row));
-        }
-        out.received_at_ = now_();
-        return out;
+        return orders_of(answer);
       },
       from, to
     );
   }
 
 private:
-  /** Calls `method(args...)` and `convert` on its answer, with the GIL; holds after a rate refusal. */
+  /** Calls `method(args...)` and `convert` on its answer, with the GIL, unless `held`. */
   template <class T, class Convert, class... Args>
-  atl::Result<T> ask(const char* what, const nb::object& method, Convert convert, const Args&... args) {
+  atl::Result<T> ask(
+    const char* what, const atl::adapter::HoldCheck& held, const nb::object& method, Convert convert,
+    const Args&... args
+  ) {
     nb::gil_scoped_acquire gil;
-    if (
-      limiter_.delay_until(atl::network::RateLimitGroup::TRADING) > atl::network::RateLimitController::Duration::zero()
-    ) {
-      return error<T>(
-        atl::ErrorCategory::RATE_LIMIT, false, std::string(what) + " not called: the broker asked to wait"
-      );
+    if (auto waiting = held()) {
+      return atl::Result<T>(std::move(*waiting));
     }
     nb::object answer;
     try {
@@ -420,24 +391,23 @@ private:
       }
       return unknown<T>(what, raised);
     } catch (const std::exception& raised) {
-      return error<T>(atl::ErrorCategory::PROTOCOL, true, std::string(what) + ": " + raised.what());
+      return error(atl::ErrorCategory::PROTOCOL, true, std::string(what) + ": " + raised.what());
     }
     try {
       return atl::Result<T>(convert(answer));
     } catch (nb::python_error& raised) {
       return unknown<T>(what, raised);
     } catch (const std::exception& unreadable) {
-      return error<T>(atl::ErrorCategory::PROTOCOL, true, std::string(what) + "'s answer: " + unreadable.what());
+      return error(atl::ErrorCategory::PROTOCOL, true, std::string(what) + "'s answer: " + unreadable.what());
     }
   }
 
-  template <class T>
-  static atl::Result<T> error(atl::ErrorCategory category, bool reached, std::string message) {
+  static atl::BrokerError error(atl::ErrorCategory category, bool reached, std::string message) {
     atl::BrokerError error;
     error.category_ = category;
     error.reached_broker_ = reached;
     error.message_ = std::move(message);
-    return atl::Result<T>(std::move(error));
+    return error;
   }
 
   /** `PROTOCOL` for what `raised` says; a `KeyboardInterrupt` goes on to the run, or up before it. */
@@ -456,10 +426,10 @@ private:
       }
       failure_->keep(std::move(raised));
     }
-    return error<T>(atl::ErrorCategory::PROTOCOL, true, std::move(text));
+    return atl::Result<T>(error(atl::ErrorCategory::PROTOCOL, true, std::move(text)));
   }
 
-  atl::BrokerError refusal(nb::handle refused) {
+  static atl::BrokerError refusal(nb::handle refused) {
     atl::BrokerError error;
     error.category_ = atl::ErrorCategory::INVALID_ARGUMENT;
     error.broker_code_ = nb::cast<std::string>(nb::str(refused.attr("code")));
@@ -471,17 +441,8 @@ private:
       }
       error.category_ = atl::ErrorCategory::RATE_LIMIT;
       error.retry_after_ = std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
-      atl::adapter::apply_rate_limit_refusal(&limiter_, error);
     }
     return error;
-  }
-
-  Placed placed_as(const std::string& reference) const {
-    Placed placed;
-    placed.ack_.order_id_ = reference;
-    placed.ack_.accepted_at_ = now_();
-    placed.ref_.primary_ = reference;
-    return placed;
   }
 
   atl::InstrumentId id_of(nb::handle symbol) const {
@@ -521,6 +482,14 @@ private:
     return TimePoint{std::chrono::duration_cast<TimePoint::duration>(std::chrono::microseconds(micros))};
   }
 
+  std::vector<atl::OrderSnapshot> orders_of(nb::handle rows) const {
+    std::vector<atl::OrderSnapshot> out;
+    for (nb::handle row : rows) {
+      out.push_back(order_of(row));
+    }
+    return out;
+  }
+
   atl::OrderSnapshot order_of(nb::handle row) const {
     atl::OrderSnapshot order;
     order.order_id_ = text(row.attr("reference"), "reference");
@@ -547,7 +516,6 @@ private:
   atl::Venue venue_;
   atl::Currency currency_;
   std::function<TimePoint()> now_;
-  atl::network::RateLimitController limiter_;
   Failure* failure_{nullptr};
   nb::object connect_, quote_, bars_, holdings_, instrument_, place_, cancel_, working_orders_, order_history_,
     buying_power_;
@@ -555,167 +523,10 @@ private:
   std::map<std::string, nb::object> orders_; // placed, by reference: what `cancel` is given
 };
 
-} // namespace pyatl
-
-namespace algotradelib {
-
-/**
- * @brief A broker written in Python, one profile for all: blocking; it takes orders and lists the open ones; reference
- *   data; holdings, whose sellable figure covers the whole holding; buying power where `WithBuyingPower`; a history
- *   asked by dates, whole. No calendar (the run proves the day, `live::TradedToday`), account listing, client order id,
- *   trigger price, notional order, order by id, partial cancel, replacement, depth, price limits, trade prints, batch
- *   prices or commission schedule.
- */
-template <bool WithBuyingPower>
-struct BrokerTraits<pyatl::PyClient<WithBuyingPower>> {
-  using Client = pyatl::PyClient<WithBuyingPower>;
-  using Config = pyatl::PythonAccount;
-  using Account = pyatl::PythonAccount;
-  using BrokerTag = pyatl::PythonBroker;
-  using PlaceAck = PlacedOrder<pyatl::PythonBroker>;
-  using Amendment = pyatl::PythonCancel;
-  using HistoryQuery = OrderHistoryQuery;
-  using WorkingOrdersResult = WorkingOrders<pyatl::PythonBroker>;
-
-  static constexpr std::string_view name = pyatl::PythonBroker::name;
-  static constexpr bool blocking = true;
-  static constexpr bool data_only = false;
-  static constexpr bool has_account_discovery = false;
-  static constexpr bool has_client_order_id = false;
-  static constexpr bool has_working_orders = true;
-  static constexpr bool has_amendable_quantity = false;
-  static constexpr bool working_orders_state_terminal = false;
-  static constexpr bool has_trigger_price = false;
-  static constexpr bool has_notional_order = false;
-  static constexpr bool has_order_by_id = false;
-  static constexpr bool has_partial_cancel = false;
-  static constexpr bool history_requires_range = true;
-  static constexpr bool has_history_cursor = false;
-  static constexpr bool has_history_limit = false;
-  static constexpr bool has_history_symbol_filter = false;
-  static constexpr bool history_requires_symbol = false;
-  static constexpr bool has_depth = false;
-  static constexpr bool has_price_limits = false;
-  static constexpr bool has_trade_prints = false;
-  static constexpr bool has_batch_prices = false;
-  static constexpr bool has_buying_power = WithBuyingPower;
-  static constexpr bool has_buying_power_quantity = false;
-  static constexpr SellableSource sellable_source = SellableSource::HOLDINGS;
-  static constexpr bool has_commission_schedule = false;
-  static constexpr bool has_reference_data = true;
-  static constexpr bool has_batch_reference_data = false;
-  static constexpr bool has_calendar = false;
-  static constexpr bool has_calendar_range = false;
-  static constexpr bool has_calendar_sessions = false;
-
-  static constexpr bool supports_interval(BarInterval interval) {
-    return bar_interval_length(interval).has_value() || interval == BarInterval::ONE_DAY;
-  }
-
-  static std::optional<BrokerError> validate_bars(const BarQuery& query) {
-    if (supports_interval(query.interval_)) {
-      return std::nullopt;
-    }
-    return adapter::local_refusal("unsupported_interval", "a Python broker gives minute to daily bars");
-  }
-
-  static std::optional<BrokerError> validate_place(const OrderRequest& order) {
-    const bool named = (order.type_ == OrderType::LIMIT || order.type_ == OrderType::MARKET) &&
-      !pyatl::python::name_of(pyatl::python::times_in_force, order.time_in_force_).empty() &&
-      order.time_in_force_ != TimeInForce::UNKNOWN && order.session_ == OrderSession::REGULAR;
-    if (named && !order.client_order_id_) {
-      return std::nullopt;
-    }
-    return adapter::local_refusal(
-      "order_unsupported", "a Python broker takes limit and market orders in the regular session, without a client id"
-    );
-  }
-
-  static Result<PlaceAck> normalize_place(Result<PlaceAck> raw) {
-    return raw;
-  }
-
-  static Result<WorkingOrdersResult> normalize_working_orders(Result<WorkingOrdersResult> raw) {
-    return raw;
-  }
-
-  static Result<Amendment> to_replacement(const OrderRef<pyatl::PythonBroker>&, const AmendInstruction&) {
-    return Result<Amendment>(adapter::local_refusal("replace_unsupported", "a Python broker cancels and places"));
-  }
-
-  static Result<Amendment> to_cancellation(
-    const OrderRef<pyatl::PythonBroker>& ref, const AmendInstruction& instruction
-  ) {
-    if (!instruction.all_remaining_) {
-      return Result<Amendment>(
-        adapter::local_refusal("partial_cancel_unsupported", "a Python broker cancels the whole remainder only")
-      );
-    }
-    return Result<Amendment>(Amendment{ref.primary_});
-  }
-
-  static Result<HistoryQuery> to_history_query(const Account&, const OrderHistoryQuery& query) {
-    if (!query.from_ || !query.to_ || query.symbol_ || query.limit_ || query.cursor_) {
-      return Result<HistoryQuery>(
-        adapter::local_refusal("history_query_unsupported", "a Python broker's history takes two dates alone")
-      );
-    }
-    return Result<HistoryQuery>(query);
-  }
-
-  static const network::RateLimitStats* rate_limit_stats(const Client& client) {
-    return client.stats();
-  }
-
-  static Result<QuoteSnapshot> quote(Client& client, InstrumentId instrument) {
-    return client.quote(instrument);
-  }
-
-  static Result<Instrument> instrument(Client& client, InstrumentId instrument) {
-    return client.instrument(instrument);
-  }
-
-  static Result<BarSeries> bars(Client& client, BarQuery query) {
-    return client.bars(query);
-  }
-
-  static Result<HoldingsSnapshot> holdings(Client& client, const Account&) {
-    return client.holdings();
-  }
-
-  static Result<BuyingPower> buying_power(Client& client, const Account&, Currency currency) {
-    return client.buying_power(currency);
-  }
-
-  static Result<PlaceAck> place_order(Client& client, const Account&, OrderRequest order) {
-    return client.place(order);
-  }
-
-  static Result<PlaceAck> replace_order(Client&, const Account&, Amendment) {
-    return Result<PlaceAck>(adapter::local_refusal("replace_unsupported", "a Python broker cancels and places"));
-  }
-
-  static Result<PlaceAck> cancel_order(Client& client, const Account&, Amendment amendment) {
-    return client.cancel(amendment);
-  }
-
-  static Result<WorkingOrdersResult> working_orders(Client& client, const Account&) {
-    return client.working_orders();
-  }
-
-  static Result<OrderPage> order_history(Client& client, const Account&, HistoryQuery query) {
-    return client.order_history(*query.from_, *query.to_);
-  }
-};
-
-} // namespace algotradelib
-
-namespace pyatl {
-
 /** @brief `trade_python` with the variant `WithBuyingPower`. */
 template <bool WithBuyingPower>
 TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const BrokerRun& asked, const RunTime& time) {
-  using Client = PyClient<WithBuyingPower>;
+  using Client = atl::adapter::BasicBroker<PyOperations<WithBuyingPower>>;
   using Session = atl::BlockingSession<Client>;
   const auto name = nb::cast<std::string>(broker.attr("name"));
   const auto plain = [](unsigned char letter) {
@@ -734,7 +545,7 @@ TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const Broker
     throw std::invalid_argument(name + ".intervals has no '1d': the run proves the market day with the daily bar");
   }
   const bool unique = nb::cast<bool>(nb::getattr(broker, "unique_order_references", nb::bool_(false)));
-  const auto client = std::make_shared<Client>(broker, market, time.now);
+  const auto client = std::make_shared<Client>(PyOperations<WithBuyingPower>(broker, market, time.now), time.now);
   const auto env = asked.env.value_or("demo");
   if (env != "demo" && env != "real") {
     throw std::invalid_argument("env is 'demo' or 'real', not '" + env + "'");
@@ -745,12 +556,12 @@ TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const Broker
   run.schedule_.calendar_ = std::chrono::minutes(1);
 
   const RunLock lock(lock_folder_of(asked), name + "-" + env);
-  const auto account = client->connect(env);
+  const auto account = client->operations().connect(env);
   const auto scope = atl::network::token_identity(name, env, account);
   if (scope.empty()) {
     throw std::runtime_error("OpenSSL could not compute the journal's digest");
   }
-  Session session(client, PythonAccount{});
+  Session session(client, atl::adapter::BasicAccount{});
   atl::live::TradedToday<Session> market_data(session, market.country_, run.window_, run.universe_, time.now);
   PySys_FormatStderr("pyatl: trading at %s (%s), journal %s\n", name.c_str(), env.c_str(), asked.journal.c_str());
   atl::live::StartBudget budget;
@@ -758,7 +569,7 @@ TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const Broker
     strategy, session, market_data, asked.journal, scope, run, asked.warmup, RunFacts{unique, market.utc_offset_},
     asked.amount("limit_offset"),
     [&](Failure& failure) {
-      client->keep_interrupts_in(failure);
+      client->operations().keep_interrupts_in(failure);
       return broker_clock(failure, time);
     },
     budget, budget
