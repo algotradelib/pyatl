@@ -8,8 +8,8 @@
 [![Python Versions](https://img.shields.io/badge/python-3.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://github.com/algotradelib/pyatl/blob/main/pyproject.toml)
 <!-- badges: end -->
 
-Python strategies on [algotradelib](https://github.com/algotradelib/algotradelib)'s C++ backtest.
-You write the strategy in Python; the replay, the fills and the costs run in C++.
+Python for [algotradelib](https://github.com/algotradelib/algotradelib): backtests, mock runs and live trading at its brokers or at one written in Python.
+You write the strategy, and a broker if you need one, in Python; the replay, the trading loop, the fills and the costs run in C++.
 
 ```python
 import pandas as pd

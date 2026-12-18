@@ -1,4 +1,4 @@
-"""Python strategies on algotradelib's C++ replay.
+"""Python for algotradelib: backtests and live trading, run by its C++ engine.
 
 A strategy is any object with `on_bar(ctx, bar)` or `on_bars(ctx, bars)`; it needs no base class:
 

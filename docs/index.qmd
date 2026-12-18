@@ -1,6 +1,6 @@
 ---
 title: "pyatl"
-subtitle: "Python strategies on algotradelib's C++ backtest"
+subtitle: "Python for algotradelib: backtests and live trading"
 toc: false
 ---
 
@@ -10,7 +10,7 @@ toc: false
 This documentation was generated with the assistance of AI and may contain inaccuracies.
 :::
 
-You write the strategy in Python; the replay, the fills and the costs run in [algotradelib](https://github.com/algotradelib/algotradelib)'s C++ engine.
+You write the strategy, and a broker if you need one, in Python; the replay, the trading loop, the fills and the costs run in [algotradelib](https://github.com/algotradelib/algotradelib)'s C++ engine.
 
 ```python
 import pandas as pd
