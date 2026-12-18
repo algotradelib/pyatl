@@ -34,8 +34,6 @@ print(result.closing_equity, result.total_return, result.max_drawdown)
 
 - [Get started](https://algotradelib.github.io/python/get_started.html): a first backtest, its result and a mock run.
 - [Reference](https://algotradelib.github.io/python/reference/): every function and class.
-- [`examples/sma_crossover.py`](examples/sma_crossover.py): a complete strategy.
-- [`examples/paper_broker.py`](examples/paper_broker.py): a complete broker written in Python, a paper account that runs as is.
 
 ## Install
 
