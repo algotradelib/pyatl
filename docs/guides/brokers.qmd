@@ -99,6 +99,7 @@ A broker without a demo trades real money, and only with `env="real"` written ou
 
 `broker=` also takes an object: a broker written in Python, such as one around a broker's own Python SDK.
 Subclass `pyatl.Broker` and give it the methods its reference lists; nothing is compiled.
+[`examples/paper_broker.py`](https://github.com/algotradelib/pyatl/blob/main/examples/paper_broker.py) is a whole one: a paper account in memory, every method written out, that runs as is.
 
 ```python
 from decimal import Decimal
