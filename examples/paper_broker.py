@@ -68,12 +68,14 @@ class PaperBroker(pyatl.Broker):
         return (self.now() - self.origin) // timedelta(minutes=1)
 
     def walk(self, symbol):
-        walk = self.walks.setdefault(symbol, Walk(symbol))
-        walk.extend(self.minute())
-        return walk
+        """The symbol's walk and the minute it reaches now, read once: the clock moves between two reads."""
+        walk, now = self.walks.setdefault(symbol, Walk(symbol)), self.minute()
+        walk.extend(now)
+        return walk, now
 
     def price(self, symbol):
-        return Decimal(self.walk(symbol).closes[self.minute()])
+        walk, now = self.walk(symbol)
+        return Decimal(walk.closes[now])
 
     def match(self):
         """Fills the open orders the price has reached; a real broker does this on its own."""
@@ -104,7 +106,7 @@ class PaperBroker(pyatl.Broker):
 
     def bars(self, symbol, interval, count):
         # A real broker: its chart endpoint; each bar stamped at its open, a minute bar only once it has closed.
-        walk, now = self.walk(symbol), self.minute()
+        walk, now = self.walk(symbol)
         if interval == "1m":
             first = max(0, now - count)
             ends = range(first, now)

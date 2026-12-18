@@ -52,5 +52,5 @@ NumPy is its only Python dependency; the examples read data with pandas, install
 Early.
 pyatl backtests Korean (KRX) stocks in whole shares.
 A position below zero needs `shorts=True`; no borrow is modelled.
-`trade()` runs on a mock broker, or at one of algotradelib's brokers on Linux and macOS.
+`trade()` runs on a mock broker, or on Linux and macOS at one of algotradelib's brokers or at one written in Python.
 Other markets on the mock, stop orders and cancelling an order are not supported yet.
