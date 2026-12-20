@@ -157,6 +157,12 @@ class Dated(Funded):
         return super().bars(symbol, interval, count)
 
 
+class Unconfigured(Funded):
+    @property
+    def calendar(self):
+        raise RuntimeError("calendar configuration unavailable")
+
+
 class Plan:
     """Calls `steps[minute](ctx)` on A's bar of that minute since the open."""
 
@@ -282,6 +288,7 @@ def test_an_order_on_another_symbol_under_the_same_number_is_not_cancelled(run):
         (lambda: type("Minutes", (Paper,), {"intervals": ("1m",)})(), None, ValueError, "intervals has no '1d'", []),
         (lambda: Funded(), "real", ValueError, "paper has no real account", ["connect"]),
         (lambda: Funded("no account"), None, ValueError, "account's number, a non-empty str", ["connect"]),
+        (lambda: Unconfigured(), None, RuntimeError, "calendar configuration unavailable", []),
     ],
 )
 def test_a_broker_is_refused_before_any_order(run, broker, env, error, message, calls):

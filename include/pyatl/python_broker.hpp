@@ -534,10 +534,12 @@ class PyCalendarOperations : public PyOperations<WithBuyingPower> {
 public:
   static constexpr bool has_calendar_sessions = true;
 
-  /** @brief As `PyOperations`'s, and looks up `calendar`. */
-  PyCalendarOperations(nb::handle broker, const atl::BrokerMarket& market, std::function<TimePoint()> now)
+  /** @brief As `PyOperations`'s, with the object's `calendar`. */
+  PyCalendarOperations(
+    nb::handle broker, nb::handle calendar, const atl::BrokerMarket& market, std::function<TimePoint()> now
+  )
   : PyOperations<WithBuyingPower>(broker, market, std::move(now)),
-    calendar_(broker.attr("calendar")),
+    calendar_(nb::borrow(calendar)),
     window_(atl::live::session_window(market)) {
     const auto dates = nb::module_::import_("datetime");
     zone_ = dates.attr("timezone")(dates.attr("timedelta")(nb::arg("minutes") = window_.utc_offset_.count()));
@@ -664,7 +666,9 @@ private:
 
 /** @brief `trade_python` with the operations `Operations`. */
 template <class Operations>
-TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const BrokerRun& asked, const RunTime& time) {
+TradeResult trade_python_as(
+  nb::handle strategy, nb::handle broker, nb::handle calendar, const BrokerRun& asked, const RunTime& time
+) {
   using Client = atl::adapter::BasicBroker<Operations>;
   using Session = atl::BlockingSession<Client>;
   constexpr bool dated = atl::BrokerTraits<Client>::has_calendar;
@@ -685,7 +689,14 @@ TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const Broker
     throw std::invalid_argument(name + ".intervals has no '1d': the run proves the market day with the daily bar");
   }
   const bool unique = nb::cast<bool>(nb::getattr(broker, "unique_order_references", nb::bool_(false)));
-  const auto client = std::make_shared<Client>(Operations(broker, market, time.now), time.now);
+  const auto operations = [&] {
+    if constexpr (dated) {
+      return Operations(broker, calendar, market, time.now);
+    } else {
+      return Operations(broker, market, time.now);
+    }
+  };
+  const auto client = std::make_shared<Client>(operations(), time.now);
   const auto env = asked.env.value_or("demo");
   if (env != "demo" && env != "real") {
     throw std::invalid_argument("env is 'demo' or 'real', not '" + env + "'");
@@ -732,20 +743,29 @@ TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const Broker
 
 /**
  * @brief Trades at a broker written in Python until a stop. **This places orders.** Call it with the GIL held.
- * @throws Before `connect`, for a missing method, an unknown `env` or a bad attribute; what `connect` raises.
+ * @throws Before `connect`, for a missing method, an unknown `env`, a bad attribute or what looking up `calendar` raises
+ *   but `AttributeError`; what `connect` raises.
  */
 inline TradeResult trade_python(
   nb::handle strategy, nb::handle broker, const BrokerRun& asked, const RunTime& time = {}
 ) {
+  nb::object calendar = nb::none();
+  try {
+    calendar = broker.attr("calendar");
+  } catch (nb::python_error& missing) {
+    if (!missing.matches(PyExc_AttributeError)) {
+      throw;
+    }
+  }
   const bool funded = nb::hasattr(broker, "buying_power");
-  if (PyCallable_Check(nb::getattr(broker, "calendar", nb::none()).ptr()) != 0) {
+  if (PyCallable_Check(calendar.ptr()) != 0) {
     return funded ?
-      trade_python_as<PyCalendarOperations<true>>(strategy, broker, asked, time) :
-      trade_python_as<PyCalendarOperations<false>>(strategy, broker, asked, time);
+      trade_python_as<PyCalendarOperations<true>>(strategy, broker, calendar, asked, time) :
+      trade_python_as<PyCalendarOperations<false>>(strategy, broker, calendar, asked, time);
   }
   return funded ?
-    trade_python_as<PyOperations<true>>(strategy, broker, asked, time) :
-    trade_python_as<PyOperations<false>>(strategy, broker, asked, time);
+    trade_python_as<PyOperations<true>>(strategy, broker, calendar, asked, time) :
+    trade_python_as<PyOperations<false>>(strategy, broker, calendar, asked, time);
 }
 
 } // namespace pyatl
