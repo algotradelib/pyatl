@@ -220,23 +220,31 @@ def test_a_python_broker_buys_sells_and_withdraws_at_ctrl_c(run, tmp_path, kind,
     assert '"scope":"paper-demo-' in (tmp_path / "run.jsonl").read_text().splitlines()[0]
 
 
-NEXT_DAY = (OPEN + timedelta(days=1), OPEN + timedelta(days=1, hours=6))
+TODAY, NEXT_DAY = OPEN.date(), (OPEN + timedelta(days=1), OPEN + timedelta(days=1, hours=6))
 
 
 @pytest.mark.parametrize(
-    "day, placed, said",
+    "days, placed, said",
     [
-        (pyatl.TradingDay(date=OPEN.date(), open=True), 1, "trading at paper"),
-        (pyatl.TradingDay(date=OPEN.date(), open=False), 0, "market phase was never established"),
-        (pyatl.TradingDay(date=OPEN.date(), open=True, regular=(OPEN, OPEN + 6 * MINUTE)), 0, "market phase stopped"),
-        (pyatl.TradingDay(date=OPEN.date(), open=True, regular=NEXT_DAY), 0, "read failed: calendar's answer: row 0"),
+        ([pyatl.TradingDay(date=TODAY, open=True)], 1, "trading at paper"),
+        ([pyatl.TradingDay(date=TODAY, open=False)], 0, "market phase was never established"),
+        ([pyatl.TradingDay(date=TODAY, open=True, regular=(OPEN, OPEN + 6 * MINUTE))], 0, "market phase stopped"),
+        ([pyatl.TradingDay(date=TODAY, open=True, regular=NEXT_DAY)], 0, "read failed: calendar's answer: row 0"),
+        (
+            [
+                pyatl.TradingDay(date=TODAY, open=False),
+                pyatl.TradingDay(date=TODAY + timedelta(days=1), open=True, regular=(OPEN, NEXT_DAY[0])),
+            ],
+            0,
+            "read failed: calendar's answer: row 1",
+        ),
     ],
 )
-def test_a_python_broker_with_a_calendar_buys_only_in_the_hours_it_states(run, capsys, day, placed, said):
-    broker = Dated([day])
+def test_a_python_broker_with_a_calendar_buys_only_in_the_hours_it_states(run, capsys, days, placed, said):
+    broker = Dated(days)
     run(Plan({10: lambda ctx: ctx.buy(A, 1)}), broker)
     err = capsys.readouterr().err
-    assert (broker.calls.count("place"), ("calendar", OPEN.date()) in broker.calls) == (placed, True)
+    assert (broker.calls.count("place"), ("calendar", TODAY) in broker.calls) == (placed, True)
     assert said in err and ("market phase" in err) == ("market phase" in said)
 
 
