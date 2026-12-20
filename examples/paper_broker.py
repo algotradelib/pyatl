@@ -175,6 +175,10 @@ class PaperBroker(pyatl.Broker):
         self.match()
         return [pyatl.PastOrder(**row) for row in self.orders if start <= row["ordered_at"].date() <= end]
 
+    def calendar(self, start):
+        # A real broker: its market calendar; this market is open every day, all day.
+        return [pyatl.TradingDay(date=start + timedelta(days=i), open=True) for i in range(7)]
+
 
 class Swing:
     """Holds 10 of a symbol after a minute it fell, nothing after one it rose."""
