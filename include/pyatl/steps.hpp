@@ -455,13 +455,15 @@ auto read_at_start(const std::string& what, Ask ask, atl::live::StartBudget& bud
  * @param clock_of Called with the run's `Failure&`, returns its clock.
  * @param budget The trading session's start waits already used.
  * @param market_budget The market session's; may be `budget`.
+ * @param phase_note As `trade_live`'s.
  * @return The result, which lists the others' orders left on the run's symbols.
  */
 template <class Session, class Market, class ClockOf>
 TradeResult run_steps(
   nb::handle strategy, Session& session, Market& market, const std::string& journal_path, const std::string& scope,
   atl::live::RunSettings settings, int warmup, RunFacts facts, const std::optional<std::string>& limit_offset,
-  ClockOf clock_of, atl::live::StartBudget& budget, atl::live::StartBudget& market_budget
+  ClockOf clock_of, atl::live::StartBudget& budget, atl::live::StartBudget& market_budget,
+  const std::function<bool()>& phase_note = {}
 ) {
   if (warmup < 0) {
     throw std::invalid_argument("warmup is 0 or more");
@@ -537,7 +539,8 @@ TradeResult run_steps(
           order.order_id + ")";
       }
       return text + " (journal: " + journal_path + ")";
-    }
+    },
+    phase_note
   );
   TradeResult out;
   out.ending = std::move(ended.ending);

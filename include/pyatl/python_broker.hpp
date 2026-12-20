@@ -523,11 +523,151 @@ protected:
   std::map<std::string, nb::object> orders_; // placed, by reference: what `cancel` is given
 };
 
-/** @brief `trade_python` with the variant `WithBuyingPower`. */
+/**
+ * @brief `PyOperations` with the object's `calendar(start)`, whose hours the run trades in.
+ *
+ * An open day without hours takes the market's. A row that does not convert, or whose hours leave its market day, fails
+ * the read; each failed read is written to stderr.
+ */
 template <bool WithBuyingPower>
+class PyCalendarOperations : public PyOperations<WithBuyingPower> {
+public:
+  static constexpr bool has_calendar_sessions = true;
+
+  /** @brief As `PyOperations`'s, and looks up `calendar`. */
+  PyCalendarOperations(nb::handle broker, const atl::BrokerMarket& market, std::function<TimePoint()> now)
+  : PyOperations<WithBuyingPower>(broker, market, std::move(now)),
+    calendar_(broker.attr("calendar")),
+    window_(atl::live::session_window(market)) {
+    const auto dates = nb::module_::import_("datetime");
+    zone_ = dates.attr("timezone")(dates.attr("timedelta")(nb::arg("minutes") = window_.utc_offset_.count()));
+  }
+
+  atl::Result<atl::TradingCalendar> calendar(
+    atl::Country country, const std::optional<atl::Date>& from, const atl::adapter::HoldCheck& held
+  ) {
+    nb::gil_scoped_acquire gil;
+    auto answer = read(country, from, held);
+    if (!answer) {
+      failed_ = true;
+      const auto& error = answer.error();
+      const char* kind = "failed";
+      if (error.category_ == atl::ErrorCategory::RATE_LIMIT) {
+        kind = "was rate-limited";
+      } else if (error.category_ == atl::ErrorCategory::INVALID_ARGUMENT) {
+        kind = "was refused";
+      }
+      const auto text = error.broker_code_.empty() ? error.message_ : error.broker_code_ + ": " + error.message_;
+      PySys_FormatStderr("pyatl: a calendar read %s: %s\n", kind, text.c_str());
+    }
+    return answer;
+  }
+
+  /** @brief Whether a calendar read failed. */
+  bool failed() const noexcept {
+    return failed_;
+  }
+
+private:
+  atl::Result<atl::TradingCalendar> read(
+    atl::Country country, const std::optional<atl::Date>& from, const atl::adapter::HoldCheck& held
+  ) {
+    if (country != this->country_) {
+      return this->error(
+        atl::ErrorCategory::INVALID_ARGUMENT, false, "not sent: the broker's calendar is its market's"
+      );
+    }
+    const auto first = from.value_or(window_.local_date(this->now_()));
+    nb::object start;
+    try {
+      start = this->date_(first.year_, first.month_, first.day_);
+    } catch (nb::python_error& unbuilt) {
+      return this->template unknown<atl::TradingCalendar>("calendar", unbuilt);
+    }
+    return this->template ask<atl::TradingCalendar>(
+      "calendar", held, calendar_,
+      [&](nb::handle answer) {
+        atl::TradingCalendar out;
+        out.country_ = this->country_;
+        for (nb::handle row : answer) {
+          try {
+            auto day = day_of(row);
+            if (!out.days_.empty() && !(out.days_.back().date_ < day.date_)) {
+              throw std::invalid_argument("date is after the row before's");
+            }
+            out.days_.push_back(std::move(day));
+          } catch (nb::python_error&) {
+            throw;
+          } catch (const std::exception& unusable) {
+            throw std::invalid_argument("row " + std::to_string(out.days_.size()) + ": " + unusable.what());
+          }
+        }
+        return out;
+      },
+      start
+    );
+  }
+
+  atl::TradingDay day_of(nb::handle row) const {
+    const nb::object date = row.attr("date"), open = row.attr("open");
+    if (!nb::isinstance(date, this->date_) || nb::isinstance(date, this->datetime_)) {
+      throw std::invalid_argument("date is a datetime.date");
+    }
+    if (!nb::isinstance<nb::bool_>(open)) {
+      throw std::invalid_argument("open is a bool");
+    }
+    atl::TradingDay day;
+    day.date_.year_ = nb::cast<int>(date.attr("year"));
+    day.date_.month_ = nb::cast<unsigned>(date.attr("month"));
+    day.date_.day_ = nb::cast<unsigned>(date.attr("day"));
+    day.open_ = nb::cast<bool>(open);
+    day.regular_ = hours_of(row.attr("regular"), "regular");
+    day.extended_ = hours_of(row.attr("extended"), "extended");
+    const auto midnight = this->time_of(
+      this->datetime_(date.attr("year"), date.attr("month"), date.attr("day"), nb::arg("tzinfo") = zone_), "date"
+    );
+    if (day.open_ && !day.regular_) {
+      day.regular_ = atl::SessionHours{window_.opens_at(midnight), window_.closes_at(midnight)};
+    }
+    const auto& regular = day.regular_;
+    const auto& extended = day.extended_;
+    if (regular && !(regular->opens_at_ < regular->closes_at_)) {
+      throw std::invalid_argument("regular opens before it closes");
+    }
+    if (
+      regular && extended && !(extended->opens_at_ <= regular->opens_at_ && regular->closes_at_ <= extended->closes_at_)
+    ) {
+      throw std::invalid_argument("extended contains regular");
+    }
+    for (const auto* hours : {&regular, &extended}) {
+      if (*hours && ((*hours)->opens_at_ < midnight || midnight + std::chrono::hours(24) < (*hours)->closes_at_)) {
+        throw std::invalid_argument("regular and extended fall within the date in market.utc_offset");
+      }
+    }
+    return day;
+  }
+
+  std::optional<atl::SessionHours> hours_of(nb::handle pair, const std::string& field) const {
+    if (pair.is_none()) {
+      return std::nullopt;
+    }
+    if (nb::len(pair) != 2) {
+      throw std::invalid_argument(field + " is None or (open, close)");
+    }
+    return atl::SessionHours{this->time_of(pair[0], field + "'s open"), this->time_of(pair[1], field + "'s close")};
+  }
+
+  nb::object calendar_, zone_;
+  atl::strategy::SessionWindow window_;
+  bool failed_{false};
+};
+
+/** @brief `trade_python` with the operations `Operations`. */
+template <class Operations>
 TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const BrokerRun& asked, const RunTime& time) {
-  using Client = atl::adapter::BasicBroker<PyOperations<WithBuyingPower>>;
+  using Client = atl::adapter::BasicBroker<Operations>;
   using Session = atl::BlockingSession<Client>;
+  constexpr bool dated = atl::BrokerTraits<Client>::has_calendar;
   const auto name = nb::cast<std::string>(broker.attr("name"));
   const auto plain = [](unsigned char letter) {
     return std::isalnum(letter) != 0 || letter == '-' || letter == '_';
@@ -541,19 +681,22 @@ TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const Broker
   for (nb::handle interval : broker.attr("intervals")) {
     intervals.push_back(parse_interval(nb::cast<std::string>(interval)));
   }
-  if (std::find(intervals.begin(), intervals.end(), atl::BarInterval::ONE_DAY) == intervals.end()) {
+  if (!dated && std::find(intervals.begin(), intervals.end(), atl::BarInterval::ONE_DAY) == intervals.end()) {
     throw std::invalid_argument(name + ".intervals has no '1d': the run proves the market day with the daily bar");
   }
   const bool unique = nb::cast<bool>(nb::getattr(broker, "unique_order_references", nb::bool_(false)));
-  const auto client = std::make_shared<Client>(PyOperations<WithBuyingPower>(broker, market, time.now), time.now);
+  const auto client = std::make_shared<Client>(Operations(broker, market, time.now), time.now);
   const auto env = asked.env.value_or("demo");
   if (env != "demo" && env != "real") {
     throw std::invalid_argument("env is 'demo' or 'real', not '" + env + "'");
   }
-  auto run = broker_settings(asked, name, market, WithBuyingPower, [&intervals](atl::BarInterval interval) {
-    return std::find(intervals.begin(), intervals.end(), interval) != intervals.end();
-  });
-  run.schedule_.calendar_ = std::chrono::minutes(1);
+  auto run =
+    broker_settings(asked, name, market, Operations::has_buying_power, [&intervals](atl::BarInterval interval) {
+      return std::find(intervals.begin(), intervals.end(), interval) != intervals.end();
+    });
+  if (!dated) {
+    run.schedule_.calendar_ = std::chrono::minutes(1);
+  }
 
   const RunLock lock(lock_folder_of(asked), name + "-" + env);
   const auto account = client->operations().connect(env);
@@ -562,18 +705,29 @@ TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const Broker
     throw std::runtime_error("OpenSSL could not compute the journal's digest");
   }
   Session session(client, atl::adapter::BasicAccount{});
-  atl::live::TradedToday<Session> market_data(session, market.country_, run.window_, run.universe_, time.now);
   PySys_FormatStderr("pyatl: trading at %s (%s), journal %s\n", name.c_str(), env.c_str(), asked.journal.c_str());
   atl::live::StartBudget budget;
-  return run_steps(
-    strategy, session, market_data, asked.journal, scope, run, asked.warmup, RunFacts{unique, market.utc_offset_},
-    asked.amount("limit_offset"),
-    [&](Failure& failure) {
-      client->operations().keep_interrupts_in(failure);
-      return broker_clock(failure, time);
-    },
-    budget, budget
-  );
+  const auto steps = [&](auto& market_data, const std::function<bool()>& phase_note) {
+    return run_steps(
+      strategy, session, market_data, asked.journal, scope, run, asked.warmup, RunFacts{unique, market.utc_offset_},
+      asked.amount("limit_offset"),
+      [&](Failure& failure) {
+        client->operations().keep_interrupts_in(failure);
+        return broker_clock(failure, time);
+      },
+      budget, budget, phase_note
+    );
+  };
+  if constexpr (dated) {
+    return steps(session, [&client] {
+      return !client->operations().failed();
+    });
+  } else {
+    atl::live::TradedToday<Session> market_data(session, market.country_, run.window_, run.universe_, time.now);
+    return steps(market_data, [] {
+      return true;
+    });
+  }
 }
 
 /**
@@ -583,9 +737,15 @@ TradeResult trade_python_as(nb::handle strategy, nb::handle broker, const Broker
 inline TradeResult trade_python(
   nb::handle strategy, nb::handle broker, const BrokerRun& asked, const RunTime& time = {}
 ) {
-  return nb::hasattr(broker, "buying_power") ?
-    trade_python_as<true>(strategy, broker, asked, time) :
-    trade_python_as<false>(strategy, broker, asked, time);
+  const bool funded = nb::hasattr(broker, "buying_power");
+  if (PyCallable_Check(nb::getattr(broker, "calendar", nb::none()).ptr()) != 0) {
+    return funded ?
+      trade_python_as<PyCalendarOperations<true>>(strategy, broker, asked, time) :
+      trade_python_as<PyCalendarOperations<false>>(strategy, broker, asked, time);
+  }
+  return funded ?
+    trade_python_as<PyOperations<true>>(strategy, broker, asked, time) :
+    trade_python_as<PyOperations<false>>(strategy, broker, asked, time);
 }
 
 } // namespace pyatl

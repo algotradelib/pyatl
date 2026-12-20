@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -481,11 +482,22 @@ struct LiveEnd {
   std::optional<double> cash; // a budgeted run's, as last booked
 };
 
+/** The loop's note on a final phase it could not establish, or "". */
+inline std::string phase_note_in(const atl::runner::LoopReport& report) {
+  for (const auto& note : report.notes_) {
+    if (note.rfind("the market phase ", 0) == 0) {
+      return note;
+    }
+  }
+  return "";
+}
+
 /**
  * Runs `live::trade` with the GIL released: a stop withdraws the run's orders, and the run confirms them.
  * @param market_budget The market session's start waits; none: a reference is read once.
  * @param others Called with the runner at the stop: how many cancels were refused as another's.
  * @param left Text for an unclean ending's message: what the run left.
+ * @param phase_note Whether to write the loop's final-phase note on stderr; none: never.
  * @throws What the strategy raised, or for an unclean ending.
  */
 template <class Session, class Market, class Clock, class Others, class Rests, class Left>
@@ -493,10 +505,11 @@ LiveEnd trade_live(
   Handlers& handlers, Failure& failure, TargetPricing& pricing, TimePoint first_trading_end, Session& session,
   Market& market, atl::runner::FileJournal& journal, const atl::live::RunSettings& run, atl::runner::StopSource& stop,
   Clock clock, atl::live::StartBudget* market_budget, Others others, Rests nothing_rests, const std::string& what,
-  Left left
+  Left left, const std::function<bool()>& phase_note = {}
 ) {
   LiveEnd out;
   std::string unclean;
+  std::string note;
   std::string interrupted_at;
   std::string owed;
   {
@@ -518,6 +531,7 @@ LiveEnd trade_live(
       out.ending = ending_text(result);
       if (const auto& report = result.report_) {
         out.refused = refused_in(*report);
+        note = phase_note_in(*report);
       }
       if (result.end_ != atl::live::RunEnd::CLEAN) {
         unclean = out.ending;
@@ -527,6 +541,9 @@ LiveEnd trade_live(
     } catch (...) {
       unclean = "an unknown error";
     }
+  }
+  if (!note.empty() && phase_note && phase_note()) {
+    PySys_FormatStderr("pyatl: %s\n", note.c_str());
   }
   if (!unclean.empty()) {
     unclean = what + " did not end cleanly: " + unclean + left();
