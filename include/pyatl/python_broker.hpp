@@ -366,7 +366,7 @@ public:
     );
   }
 
-private:
+protected:
   /** Calls `method(args...)` and `convert` on its answer, with the GIL, unless `held`. */
   template <class T, class Convert, class... Args>
   atl::Result<T> ask(
@@ -474,9 +474,9 @@ private:
     return decimal_(value.str());
   }
 
-  TimePoint time_of(nb::handle value) const {
+  TimePoint time_of(nb::handle value, const std::string& field) const {
     if (!nb::isinstance(value, datetime_) || value.attr("utcoffset")().is_none()) {
-      throw std::invalid_argument("ordered_at is a timezone-aware datetime");
+      throw std::invalid_argument(field + " is a timezone-aware datetime");
     }
     const auto micros = std::llround(nb::cast<double>(value.attr("timestamp")()) * 1e6);
     return TimePoint{std::chrono::duration_cast<TimePoint::duration>(std::chrono::microseconds(micros))};
@@ -506,7 +506,7 @@ private:
     order.quantity_ = amount(row.attr("quantity"), "quantity");
     order.price_ = optional_amount(row.attr("limit"), "limit");
     order.currency_ = currency_;
-    order.ordered_at_ = time_of(row.attr("ordered_at"));
+    order.ordered_at_ = time_of(row.attr("ordered_at"), "ordered_at");
     order.execution_.filled_quantity_ = amount(row.attr("filled"), "filled");
     order.execution_.average_filled_price_ = optional_amount(row.attr("average_price"), "average_price");
     return order;
