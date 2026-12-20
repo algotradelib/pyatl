@@ -138,6 +138,25 @@ class Funded(Paper):
         return self.cash
 
 
+class Dated(Funded):
+    """Funded with a calendar of `days`, and no daily bars."""
+
+    intervals = ("1m",)
+
+    def __init__(self, days):
+        super().__init__()
+        self.days = days
+
+    def calendar(self, start):
+        self.calls.append(("calendar", start))
+        return self.days
+
+    def bars(self, symbol, interval, count):
+        if interval == "1d":
+            raise ValueError("no daily bars")
+        return super().bars(symbol, interval, count)
+
+
 class Plan:
     """Calls `steps[minute](ctx)` on A's bar of that minute since the open."""
 
@@ -180,7 +199,9 @@ def answers(journal):
     return [(e["symbol"], e["action"], e["outcome"]) for e in lines if "symbol" in e and e["outcome"] != "pending"]
 
 
-@pytest.mark.parametrize("kind, cash", [(Paper, "10000"), (Funded, None)])
+@pytest.mark.parametrize(
+    "kind, cash", [(Paper, "10000"), (Funded, None), (type("Undated", (Funded,), {"calendar": None}), None)]
+)
 def test_a_python_broker_buys_sells_and_withdraws_at_ctrl_c(run, tmp_path, kind, cash):
     broker = kind()
     plan = Plan(
@@ -191,6 +212,26 @@ def test_a_python_broker_buys_sells_and_withdraws_at_ctrl_c(run, tmp_path, kind,
     assert (result.ending, broker.held, statuses) == ("clean", {A: 1}, ["filled", "filled", "canceled"])
     assert (A, "cancel", "accepted") in answers(tmp_path / "run.jsonl")
     assert '"scope":"paper-demo-' in (tmp_path / "run.jsonl").read_text().splitlines()[0]
+
+
+NEXT_DAY = (OPEN + timedelta(days=1), OPEN + timedelta(days=1, hours=6))
+
+
+@pytest.mark.parametrize(
+    "day, placed, said",
+    [
+        (pyatl.TradingDay(date=OPEN.date(), open=True), 1, "trading at paper"),
+        (pyatl.TradingDay(date=OPEN.date(), open=False), 0, "market phase was never established"),
+        (pyatl.TradingDay(date=OPEN.date(), open=True, regular=(OPEN, OPEN + 6 * MINUTE)), 0, "market phase stopped"),
+        (pyatl.TradingDay(date=OPEN.date(), open=True, regular=NEXT_DAY), 0, "read failed: calendar's answer: row 0"),
+    ],
+)
+def test_a_python_broker_with_a_calendar_buys_only_in_the_hours_it_states(run, capsys, day, placed, said):
+    broker = Dated([day])
+    run(Plan({10: lambda ctx: ctx.buy(A, 1)}), broker)
+    err = capsys.readouterr().err
+    assert (broker.calls.count("place"), ("calendar", OPEN.date()) in broker.calls) == (placed, True)
+    assert said in err and ("market phase" in err) == ("market phase" in said)
 
 
 def test_a_refused_place_is_counted_as_refused(run, tmp_path):
