@@ -81,6 +81,7 @@ quartodoc:
         - Order
         - OpenOrder
         - PastOrder
+        - TradingDay
         - Refused
     - title: Strategy interface
       desc: "What a strategy handler receives."

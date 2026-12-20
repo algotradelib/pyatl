@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 
 
@@ -28,6 +28,8 @@ class Broker:
       (`datetime.date`, the market's own dates).
     - `buying_power()`: optional; what the account may spend, in the market's currency. Without it, `trade()` needs
       `cash=`.
+    - `calendar(start)`: optional; a list of `TradingDay`, every market date from `start` (`datetime.date`, today in
+      the market) on, a week or more. With it the run trades in the hours it states.
 
     A reference names one order of the account for the market day: the same `str` from `place`, in
     `working_orders`, in `order_history` and to `cancel`. A broker that numbers orders per symbol composes it, such as
@@ -45,7 +47,7 @@ class Broker:
     market : Market
         Where the account trades.
     intervals : tuple of str
-        The intervals `bars` gives, "1d" always: the run proves the market day with the daily bar.
+        The intervals `bars` gives; without `calendar`, "1d" too: the run proves the market day with the daily bar.
     unique_order_references : bool
         Whether the broker never gives an order's reference to another order. False: the run cancels an order
         only on the market day it was sent.
@@ -130,6 +132,29 @@ class Instrument:
 
     ticks: tuple[tuple[Decimal, Decimal], ...] = ()
     lot_size: Decimal | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class TradingDay:
+    """One market date of a broker's `calendar`; a date it leaves out is unknown, not closed.
+
+    Attributes
+    ----------
+    date : datetime.date
+        The market's own date.
+    open : bool
+        Whether the market trades that date.
+    regular : tuple of (datetime, datetime) or None
+        The regular session's open and close, timezone-aware, within the date; None on an open date: `market.open`
+        to `market.close`.
+    extended : tuple of (datetime, datetime) or None
+        From the first session's start to the last's end, around `regular`; None if the broker states none.
+    """
+
+    date: date
+    open: bool
+    regular: tuple[datetime, datetime] | None = None
+    extended: tuple[datetime, datetime] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)

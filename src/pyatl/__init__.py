@@ -16,7 +16,7 @@ from importlib.metadata import version as _version
 
 from . import _backtest
 from ._backtest import BacktestResult, Replay, backtest
-from ._broker import Broker, Instrument, Market, OpenOrder, Order, PastOrder, Position, Quote, Refused
+from ._broker import Broker, Instrument, Market, OpenOrder, Order, PastOrder, Position, Quote, Refused, TradingDay
 from ._core import ALGOTRADELIB_VERSION as algotradelib_version
 from ._core import Bar, Context
 from ._login import login
@@ -43,6 +43,7 @@ __all__ = [
     "Refused",
     "Replay",
     "TradeResult",
+    "TradingDay",
     "__version__",
     "algotradelib_version",
     "backtest",
