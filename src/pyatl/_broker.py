@@ -29,7 +29,8 @@ class Broker:
     - `buying_power()`: optional; what the account may spend, in the market's currency. Without it, `trade()` needs
       `cash=`.
     - `calendar(start)`: optional; a list of `TradingDay`, every market date from `start` (`datetime.date`, today in
-      the market) on, a week or more. With it the run trades in the hours it states.
+      the market) on, a week or more. Its hours govern orders that open or increase a position; an order that only
+      closes toward flat can still be sent outside them.
 
     A reference names one order of the account for the market day: the same `str` from `place`, in
     `working_orders`, in `order_history` and to `cancel`. A broker that numbers orders per symbol composes it, such as

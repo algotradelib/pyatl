@@ -129,7 +129,8 @@ result = pyatl.trade(Hold(), ["005930"], broker=MyBroker(), interval="1m", journ
 ```
 
 - A missing method, an `env` other than "demo" or "real", or, without `calendar`, `intervals` without "1d" refuses the start before `connect`.
-- `calendar(start)` returns a `pyatl.TradingDay` for every market date from `start`, today in the market, a week or more; the run reads it every six hours and trades only in the hours it states.
+- `calendar(start)` returns a `pyatl.TradingDay` for every market date from `start`, today in the market, a week or more; the run reads it every six hours.
+  Its hours govern orders that open or increase a position; an order that only closes toward flat can still be sent outside them.
   An open day without hours takes `market`'s `open` and `close`; hours outside their own date, or a row that does not convert, fail the read, and each failed read is written to stderr.
 - Without `buying_power`, the run needs `cash=`, and every buy a limit: give `limit_offset`, or `limit=` to `buy`.
 - `place` and `cancel` raise `pyatl.Refused` only where the broker's document says the order was declined.
