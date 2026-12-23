@@ -178,8 +178,8 @@ class Replay:
     symbols : sequence of str
         Every symbol the replay may receive. Their order breaks ties between bars of the same period.
     interval : str
-        The bars' interval, as the library names it ("1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mo",
-        "1y").
+        The bars' interval, a count and a unit as the library names it, such as "1m", "5m", "1h", "1d", "1w"
+        or "1mo".
     stamp : str
         "open" if a bar's time is its period's start, "close" if its end.
     cash : int, str or Decimal
@@ -370,8 +370,8 @@ def backtest(
         DatetimeIndex. The time must be datetime64 (naive is read as UTC); integers are refused rather than
         guessed (`pd.to_datetime(df.ts, unit="s")`).
     interval : str
-        The bars' interval, as the library names it ("1m", "5m", "15m", "30m", "1h", "1d", "1w", "1mo",
-        "1y").
+        The bars' interval, a count and a unit as the library names it, such as "1m", "5m", "1h", "1d", "1w"
+        or "1mo".
     stamp : str
         "open" if a bar's time is its period's start, "close" if its end.
     cash : int, str or Decimal

@@ -88,11 +88,7 @@ inline atl::BarInterval parse_interval(const std::string& text) {
       return interval;
     }
   }
-  std::string names;
-  for (const auto interval : atl::all_bar_intervals) {
-    names += (names.empty() ? "" : ", ") + std::string(atl::bar_interval_name(interval));
-  }
-  throw std::invalid_argument("unknown interval '" + text + "' (" + names + ")");
+  throw std::invalid_argument("unknown interval '" + text + "': a count and a unit, such as 1m, 5m, 1h or 1d");
 }
 
 inline atl::BarStamp parse_stamp(const std::string& text) {

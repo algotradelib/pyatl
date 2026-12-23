@@ -186,8 +186,8 @@ def test_a_dict_of_arrays_with_a_time_column_works():
     assert math.isnan(result.fills["price"][0]) is False
 
 
-def test_unknown_interval_lists_the_known_ones():
-    with pytest.raises(ValueError, match="1m, 1d"):
+def test_unknown_interval_is_refused_with_examples():
+    with pytest.raises(ValueError, match="unknown interval '2d': .* 1m, 5m, 1h or 1d"):
         pyatl.backtest(TargetAt(0, 1), {"005930": frame([1])}, interval="2d")
 
 
