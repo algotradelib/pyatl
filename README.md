@@ -1,6 +1,7 @@
 # pyatl <img src="docs/logo.png" align="right" height="139" alt="" />
 
 <!-- badges: start -->
+[![Release](https://img.shields.io/github/v/release/algotradelib/pyatl)](https://github.com/algotradelib/pyatl/releases/latest)
 [![conda-check](https://github.com/algotradelib/pyatl/actions/workflows/conda-check.yaml/badge.svg?branch=main)](https://github.com/algotradelib/pyatl/actions/workflows/conda-check.yaml?query=branch%3Amain)
 [![pip-check](https://github.com/algotradelib/pyatl/actions/workflows/pip-check.yaml/badge.svg?branch=main)](https://github.com/algotradelib/pyatl/actions/workflows/pip-check.yaml?query=branch%3Amain)
 [![wheel-check](https://github.com/algotradelib/pyatl/actions/workflows/wheel-check.yaml/badge.svg?branch=main)](https://github.com/algotradelib/pyatl/actions/workflows/wheel-check.yaml?query=branch%3Amain)
