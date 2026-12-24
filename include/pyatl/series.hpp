@@ -64,7 +64,7 @@ inline atl::Instrument reference_of(const std::string& symbol) {
 /** One instrument's bars in time order, converted to the library's types when built, with their period ends. */
 struct Series {
   std::string symbol;
-  atl::BarInterval interval{atl::BarInterval::ONE_DAY};
+  atl::BarInterval interval{1, atl::BarUnit::DAY};
   atl::BarStamp stamp{atl::BarStamp::OPEN};
   std::vector<atl::Bar> bars;
   std::vector<TimePoint> ends; // bar_period_end of each bar, increasing
@@ -83,10 +83,8 @@ struct Settings {
 };
 
 inline atl::BarInterval parse_interval(const std::string& text) {
-  for (const auto interval : atl::all_bar_intervals) {
-    if (atl::bar_interval_name(interval) == text) {
-      return interval;
-    }
+  if (const auto interval = atl::bar_interval_named(text)) {
+    return *interval;
   }
   throw std::invalid_argument("unknown interval '" + text + "': a count and a unit, such as 1m, 5m, 1h or 1d");
 }
@@ -162,7 +160,7 @@ inline void order_series(Series& series) {
   series.ends.clear();
   series.ends.reserve(n);
   for (std::size_t i = 0; i < n; ++i) {
-    series.ends.push_back(atl::strategy::bar_period_end(series.bars[i], series.interval, series.stamp));
+    series.ends.push_back(atl::bar_period_end(series.bars[i], series.interval, series.stamp));
     if (i > 0 && !(series.ends[i - 1] < series.ends[i])) {
       throw std::invalid_argument(
         series.symbol + ": rows " + std::to_string(rows[i - 1]) + " and " + std::to_string(rows[i]) +

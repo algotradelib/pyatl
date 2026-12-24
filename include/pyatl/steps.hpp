@@ -97,7 +97,7 @@ inline atl::strategy::RiskLimits limits_of(const BrokerRun& asked, bool states_b
 /**
  * @brief A run's settings at `broker`, which trades `market`, with cmdatl's cadences and closing.
  * @param supported Whether the broker gives bars of an interval.
- * @throws std::invalid_argument for an interval it does not give or longer than a day, and as `limits_of`.
+ * @throws std::invalid_argument for an interval it does not give or a run does not trade, and as `limits_of`.
  */
 template <class Supported>
 atl::live::RunSettings broker_settings(
@@ -106,8 +106,12 @@ atl::live::RunSettings broker_settings(
 ) {
   atl::live::RunSettings run;
   run.interval_ = parse_interval(asked.interval);
-  const bool daily_or_shorter = atl::bar_interval_length(run.interval_) || run.interval_ == atl::BarInterval::ONE_DAY;
-  if (!daily_or_shorter || !supported(run.interval_)) {
+  if (!atl::live::trades_interval(run.interval_)) {
+    throw std::invalid_argument(
+      "interval '" + asked.interval + "': a run trades bars of " + std::string(atl::live::traded_intervals)
+    );
+  }
+  if (!supported(run.interval_)) {
     throw std::invalid_argument("interval '" + asked.interval + "' is not available at " + broker);
   }
   for (const auto& symbol : asked.symbols) {

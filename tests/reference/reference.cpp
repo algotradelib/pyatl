@@ -198,7 +198,7 @@ int main(int argc, char** argv) {
       listed.price_rule_ = atl::krx::equity_price_rule();
       atl::BarSeries series;
       series.instrument_ = listed.id_;
-      series.interval_ = atl::BarInterval::ONE_DAY;
+      series.interval_ = atl::BarInterval{1, atl::BarUnit::DAY};
       series.stamp_ = atl::BarStamp::OPEN;
       series.currency_ = listed.currency_;
       instruments.push_back(std::move(listed));

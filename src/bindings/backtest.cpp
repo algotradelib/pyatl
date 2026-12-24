@@ -108,7 +108,7 @@ void feed_bars(
     }
     block.symbol.push_back(static_cast<std::size_t>(symbol(i)));
     block.bars.push_back(bar_of(time(i), open(i), high(i), low(i), close(i), volume(i), s, i));
-    block.ends.push_back(atl::strategy::bar_period_end(block.bars.back(), replay.interval(), replay.stamp()));
+    block.ends.push_back(atl::bar_period_end(block.bars.back(), replay.interval(), replay.stamp()));
   }
   replay.feed_block(block);
 }

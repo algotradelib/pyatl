@@ -179,7 +179,7 @@ def run(rehearsal, monkeypatch, tmp_path):
     """Runs a plan at a broker through `trade()` from 09:05, until Ctrl-C at `minutes` past the open."""
     before = signal.signal(signal.SIGINT, signal.default_int_handler)
 
-    def run(plan, broker, minutes=15, cash=None, **arguments):
+    def run(plan, broker, minutes=15, cash=None, interval="1m", **arguments):
         def python_broker(strategy, broker, asked):
             asked.lock_folder = str(tmp_path / "locks")
             stop = OPEN + minutes * MINUTE
@@ -188,7 +188,7 @@ def run(rehearsal, monkeypatch, tmp_path):
         module = SimpleNamespace(BrokerRun=_brokers.BrokerRun, trade_python=python_broker)
         monkeypatch.setattr(pyatl._trade, "_broker_module", lambda: module)
         return pyatl.trade(
-            plan, [A, B], broker=broker, interval="1m", journal=tmp_path / "run.jsonl", cash=cash, **arguments
+            plan, [A, B], broker=broker, interval=interval, journal=tmp_path / "run.jsonl", cash=cash, **arguments
         )
 
     yield run
@@ -304,6 +304,13 @@ def test_a_broker_is_refused_before_any_order(run, broker, env, error, message, 
     with pytest.raises(error, match=message):
         run(Plan({}), made, env=env)
     assert made.calls == calls
+
+
+def test_bars_a_run_does_not_trade_are_refused_before_the_login(run):
+    broker = type("Seconds", (Paper,), {"intervals": ("1s", "1d")})()
+    with pytest.raises(ValueError, match="interval '1s': a run trades bars of 1m to 4h and 1d"):
+        run(Plan({}), broker, interval="1s")
+    assert broker.calls == []
 
 
 NO_CANCEL = type(

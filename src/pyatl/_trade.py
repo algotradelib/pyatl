@@ -105,7 +105,7 @@ def trade(
     warmup : int
         How many periods the strategy is shown first, as history: its targets and orders on them are not sent.
     interval : str
-        "1d" on the mock. At a broker, one it gives bars for, such as "1m" or "1d".
+        "1d" on the mock. At a broker, one it gives bars for, from "1m" to "4h" or "1d".
     stamp, slippage_ticks, scale
         As for `backtest()`; the mock only.
     cash, commission, min_commission, sell_tax

@@ -187,8 +187,10 @@ def test_a_dict_of_arrays_with_a_time_column_works():
 
 
 def test_unknown_interval_is_refused_with_examples():
-    with pytest.raises(ValueError, match="unknown interval '2d': .* 1m, 5m, 1h or 1d"):
-        pyatl.backtest(TargetAt(0, 1), {"005930": frame([1])}, interval="2d")
+    with pytest.raises(ValueError, match="unknown interval '2x': .* 1m, 5m, 1h or 1d"):
+        pyatl.backtest(TargetAt(0, 1), {"005930": frame([1])}, interval="2x")
+    with pytest.raises(ValueError, match="stamped at their close: 2d"):
+        pyatl.backtest(TargetAt(0, 1), {"005930": frame([1])}, interval="2d", stamp="open")
 
 
 def bars(opens, closes=None, start="2024-01-01"):

@@ -211,7 +211,7 @@ public:
   }
 
   atl::Result<atl::BarSeries> bars(const atl::BarQuery& query, const atl::adapter::HoldCheck& held) {
-    const std::string interval(atl::bar_interval_name(query.interval_));
+    const auto interval = atl::bar_interval_name(query.interval_);
     return ask<atl::BarSeries>(
       "bars", held, bars_,
       [&](nb::handle answer) {
@@ -685,7 +685,9 @@ TradeResult trade_python_as(
   for (nb::handle interval : broker.attr("intervals")) {
     intervals.push_back(parse_interval(nb::cast<std::string>(interval)));
   }
-  if (!dated && std::find(intervals.begin(), intervals.end(), atl::BarInterval::ONE_DAY) == intervals.end()) {
+  if (
+    !dated && std::find(intervals.begin(), intervals.end(), atl::BarInterval{1, atl::BarUnit::DAY}) == intervals.end()
+  ) {
     throw std::invalid_argument(name + ".intervals has no '1d': the run proves the market day with the daily bar");
   }
   const bool unique = nb::cast<bool>(nb::getattr(broker, "unique_order_references", nb::bool_(false)));
