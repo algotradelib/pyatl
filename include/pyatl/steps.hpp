@@ -95,11 +95,12 @@ inline atl::strategy::RiskLimits limits_of(const BrokerRun& asked, bool states_b
 }
 
 /**
- * @brief A run's settings at `broker`, which trades `market`, with cmdatl's cadences and closing.
+ * @brief A run's settings at `broker`, which trades `market`.
+ * @tparam MarketData The session bars and the calendar are read from.
  * @param supported Whether the broker gives bars of an interval.
  * @throws std::invalid_argument for an interval it does not give or a run does not trade, and as `limits_of`.
  */
-template <class Supported>
+template <class MarketData, class Supported>
 atl::live::RunSettings broker_settings(
   const BrokerRun& asked, const std::string& broker, const atl::BrokerMarket& market, bool states_buying_power,
   Supported supported
@@ -121,13 +122,7 @@ atl::live::RunSettings broker_settings(
   run.currency_ = atl::Currency(std::string(market.currency_));
   run.window_ = atl::live::session_window(market);
   run.limits_ = limits_of(asked, states_buying_power, run.currency_);
-  run.schedule_.tick_ = std::chrono::seconds(10);
-  run.schedule_.holdings_ = run.schedule_.working_orders_ = run.schedule_.buying_power_ = std::chrono::seconds(10);
-  run.schedule_.bars_ = atl::bar_interval_length(run.interval_) ? std::chrono::seconds(10) : std::chrono::seconds(60);
-  run.schedule_.data_ = std::chrono::seconds(60);
-  run.closing_wait_ = std::chrono::seconds(30);
-  run.final_rounds_ = 20;
-  run.final_step_ = std::chrono::seconds(3);
+  atl::live::set_account_pace<MarketData>(run);
   return run;
 }
 

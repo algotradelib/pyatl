@@ -24,6 +24,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -703,13 +704,12 @@ TradeResult trade_python_as(
   if (env != "demo" && env != "real") {
     throw std::invalid_argument("env is 'demo' or 'real', not '" + env + "'");
   }
-  auto run =
-    broker_settings(asked, name, market, Operations::has_buying_power, [&intervals](atl::BarInterval interval) {
+  using MarketData = std::conditional_t<dated, Session, atl::live::TradedToday<Session>>;
+  const auto run = broker_settings<MarketData>(
+    asked, name, market, Operations::has_buying_power, [&intervals](atl::BarInterval interval) {
       return std::find(intervals.begin(), intervals.end(), interval) != intervals.end();
-    });
-  if (!dated) {
-    run.schedule_.calendar_ = std::chrono::minutes(1);
-  }
+    }
+  );
 
   const RunLock lock(lock_folder_of(asked), name + "-" + env);
   const auto account = client->operations().connect(env);
@@ -736,7 +736,7 @@ TradeResult trade_python_as(
       return !client->operations().failed();
     });
   } else {
-    atl::live::TradedToday<Session> market_data(session, market.country_, run.window_, run.universe_, time.now);
+    MarketData market_data(session, market.country_, run.window_, run.universe_, time.now);
     return steps(market_data, [] {
       return true;
     });

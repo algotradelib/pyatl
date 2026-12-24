@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <memory>
@@ -221,13 +220,10 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   constexpr auto market = *Setup::market;
   const auto env = env_of<Client>(asked.broker, asked.env, false);
 
-  auto run = broker_settings(
+  auto run = broker_settings<typename Sessions::MarketSession>(
     asked, asked.broker, market, atl::BrokerCaps<Client>::has_buying_power, atl::BrokerCaps<Client>::supports_interval
   );
   run.default_route_ = Setup::requires_order_venue ? market.order_venue_ : atl::Venue::UNSPECIFIED;
-  if (atl::live::ProvesTradingDay<typename Sessions::MarketSession>::value) {
-    run.schedule_.calendar_ = std::chrono::minutes(1);
-  }
 
   const auto login = find_login<Client>(asked.broker, env);
   std::optional<Login<Client>> reader;

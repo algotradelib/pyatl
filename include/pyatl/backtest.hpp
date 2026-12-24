@@ -10,7 +10,6 @@
 #include <nanobind/nanobind.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <memory>
@@ -62,24 +61,6 @@ struct Block {
   std::vector<atl::Bar> bars;
   std::vector<TimePoint> ends; // bar_period_end of each bar
 };
-
-/**
- * Periods per year counted from an equity curve: its points less one over the years they span (365.25 days each).
- * None with fewer than two points or no span, where the count is undefined.
- */
-inline std::optional<double> counted_periods_per_year(const std::vector<atl::backtest::EquityPoint>& curve) {
-  if (curve.size() < 2) {
-    return std::nullopt;
-  }
-  // Exact ticks, subtracted unsigned: a span of more than 292 years in nanoseconds overflows the signed count.
-  const auto first = curve.front().at_.time_since_epoch().count(), last = curve.back().at_.time_since_epoch().count();
-  if (!(last > first)) {
-    return std::nullopt;
-  }
-  const auto ticks = static_cast<std::uint64_t>(last) - static_cast<std::uint64_t>(first);
-  const auto span = static_cast<double>(ticks) * TimePoint::period::num / TimePoint::period::den;
-  return static_cast<double>(curve.size() - 1) / (span / (365.25 * 86400.0));
-}
 
 template <class Engine>
 Result result_of(const Engine& engine, std::optional<double> periods_per_year) {
@@ -142,7 +123,7 @@ Result result_of(const Engine& engine, std::optional<double> periods_per_year) {
   // The costs are known from the executions alone, so they are read even when no equity point could be valued;
   // the figures of the curve only when it has a point.
   // Annualized by the caller's count, else by the periods the replay's own curve shows in a year, not a fixed calendar.
-  const auto periods = periods_per_year ? periods_per_year : counted_periods_per_year(result.equity_);
+  const auto periods = periods_per_year ? periods_per_year : atl::backtest::counted_periods_per_year(result.equity_);
   out.periods_per_year = periods ? *periods : NAN;
   const auto report = atl::backtest::summarize(result, engine.fills(), periods);
   out.commission_paid = to_double_or_nan(report.commission_paid_);
