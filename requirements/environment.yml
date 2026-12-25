@@ -7,6 +7,7 @@ dependencies:
   - python>=3.12
   - cmake>=3.18
   - ninja
+  - pkg-config
   - openssl>=3
   - libboost-devel>=1.87
   - scikit-build-core>=0.11

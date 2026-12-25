@@ -58,16 +58,10 @@ jobs:
 
       - uses: algotradelib/.github/actions/setup-atl@main
 
-      # OpenSSL and Boost come from the environment; the library's CMake package asks for them at configure time.
-      - name: OpenSSL and Boost from the environment
-        run: |
-          root="$CONDA_PREFIX"
-          if [ "$RUNNER_OS" = Windows ]; then
-            root="$CONDA_PREFIX/Library"
-            # before vcpkg's Boost, which setup-atl puts there
-            echo "CMAKE_PREFIX_PATH=$root;$CMAKE_PREFIX_PATH" >> "$GITHUB_ENV"
-          fi
-          echo "OPENSSL_ROOT_DIR=$root" >> "$GITHUB_ENV"
+      # Without it CMake takes vcpkg's Boost, which setup-atl names, and the runner's OpenSSL.
+      - name: Conda's libraries first (Windows)
+        if: runner.os == 'Windows'
+        run: echo "CMAKE_PREFIX_PATH=$CONDA_PREFIX/Library;$CMAKE_PREFIX_PATH" >> "$GITHUB_ENV"
 
       - name: Environment
         run: conda list
