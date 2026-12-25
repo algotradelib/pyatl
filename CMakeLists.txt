@@ -26,7 +26,7 @@ nanobind_add_module(_core STABLE_ABI NB_STATIC LTO
     src/bindings/series.cpp
     src/bindings/backtest.cpp
 )
-# A module of its own: the live run needs Boost.JSON's library, which a backtest does not.
+# A module of its own: the live run has Boost.JSON compiled in, which a backtest does not need.
 nanobind_add_module(_live STABLE_ABI NB_STATIC LTO src/bindings/live.cpp)
 set(modules _core _live)
 # Trading at a broker: the library's token store and the run's lock are POSIX only.

@@ -188,7 +188,7 @@ def trade(
         raise ValueError(f"interval {interval!r} is not supported on the mock; it takes daily bars ('1d')")
     if not data:
         raise ValueError("no series given")
-    from . import _live  # not at the top: it may need a shared Boost.JSON, which a backtest does not
+    from . import _live  # not at the top: a backtest does not need it
 
     stamp, scale = stamp or "open", 4 if scale is None else scale
     series = [_series(symbol, frame, interval, stamp, scale) for symbol, frame in data.items()]
