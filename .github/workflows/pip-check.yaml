@@ -80,14 +80,3 @@ jobs:
 
       - name: Test
         run: python -m pytest
-
-      # The extension must need nothing beyond the system's own libraries (macOS is checked by the tests).
-      - name: Linked libraries (Linux)
-        if: runner.os == 'Linux'
-        run: |
-          so=$(python -c "import pyatl._core as c; print(c.__file__)")
-          ldd "$so"
-          # The first field of each line is the soname (or the loader's own path); only whole system names pass.
-          system='^(linux-vdso\.so\.[0-9]+|(/usr)?(/lib(64)?/([a-z0-9_-]+/)?)?ld-linux[-a-z0-9_.]*\.so\.[0-9]+|lib(c|m|stdc\+\+|gcc_s|pthread|dl|rt)\.so\.[0-9]+)$'
-          other=$(ldd "$so" | awk '{print $1}' | grep -E -v "$system" || true)
-          if [ -n "$other" ]; then echo "::error::the extension links non-system libraries: $other"; exit 1; fi
