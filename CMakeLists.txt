@@ -41,6 +41,8 @@ foreach(module ${modules})
     # The extension's own headers: compiled into it, never installed.
     target_include_directories(${module} PRIVATE include)
     target_link_libraries(${module} PRIVATE algotradelib::algotradelib)
+    # The modules hold their own Boost.JSON (src.hpp), also where the installed one is a shared library.
+    target_compile_definitions(${module} PRIVATE BOOST_JSON_STATIC_LINK=1)
     target_link_options(${module} PRIVATE
         $<$<PLATFORM_ID:Darwin>:LINKER:-dead_strip_dylibs>
         $<$<PLATFORM_ID:Linux>:LINKER:--as-needed>
