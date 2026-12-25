@@ -7,6 +7,7 @@ dependencies:
   - cmake>=3.18
   - ninja
   - openssl>=3
+  - libboost-devel>=1.87
   - scikit-build-core>=0.11
   - nanobind>=2.9
   - numpy>=1.26
