@@ -53,8 +53,7 @@ jobs:
       - name: Library package revision
         shell: bash
         run: |
-          case "$RUNNER_OS" in Linux) p=linux-x64 ;; macOS) p=macos-arm64 ;; Windows) p=windows-x64 ;; esac
-          oras manifest fetch "ghcr.io/algotradelib/algotradelib:main-$p" |
+          oras manifest fetch ghcr.io/algotradelib/algotradelib:main |
             python -c "import json, sys; print('algotradelib revision:', json.load(sys.stdin).get('annotations', {}).get('org.opencontainers.image.revision'))"
 
       - name: OpenSSL (Linux)
