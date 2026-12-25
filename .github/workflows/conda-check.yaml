@@ -58,10 +58,15 @@ jobs:
 
       - uses: algotradelib/.github/actions/setup-atl@main
 
-      # OpenSSL comes from the environment; the library's CMake package asks for it at configure time.
-      - name: OpenSSL from the environment
+      # OpenSSL and Boost come from the environment; the library's CMake package asks for them at configure time.
+      - name: OpenSSL and Boost from the environment
         run: |
-          if [ "$RUNNER_OS" = Windows ]; then root="$CONDA_PREFIX/Library"; else root="$CONDA_PREFIX"; fi
+          root="$CONDA_PREFIX"
+          if [ "$RUNNER_OS" = Windows ]; then
+            root="$CONDA_PREFIX/Library"
+            # before vcpkg's Boost, which setup-atl puts there
+            echo "CMAKE_PREFIX_PATH=$root;$CMAKE_PREFIX_PATH" >> "$GITHUB_ENV"
+          fi
           echo "OPENSSL_ROOT_DIR=$root" >> "$GITHUB_ENV"
 
       - name: Environment
