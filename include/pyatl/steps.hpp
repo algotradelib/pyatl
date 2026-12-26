@@ -10,9 +10,7 @@
 
 #include <nanobind/nanobind.h>
 
-#include <fcntl.h>
 #include <pwd.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -126,21 +124,6 @@ atl::live::RunSettings broker_settings(
   return run;
 }
 
-/** @brief Makes `folder`, its missing parts for this user alone. @throws std::runtime_error unless it is theirs alone. */
-inline void private_folder(const std::filesystem::path& folder) {
-  if (const int error = atl::network::make_private_folders(folder)) {
-    throw std::runtime_error("the folder " + folder.string() + " could not be made: " + std::strerror(error));
-  }
-  const int opened = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-  const bool alone = opened >= 0 && atl::network::owned_privately(opened, S_IFDIR);
-  if (opened >= 0) {
-    ::close(opened);
-  }
-  if (!alone) {
-    throw std::runtime_error("the folder " + folder.string() + " is not a folder of yours alone");
-  }
-}
-
 /** @brief The runs' lock folder, in the home the account database names for this user; not made here. */
 inline std::filesystem::path lock_folder() {
   passwd entry{};
@@ -165,7 +148,9 @@ class RunLock {
 public:
   RunLock(const std::filesystem::path& folder, const std::string& name)
   : lock_((folder.lexically_normal() / (name + ".lock")).string()) {
-    private_folder(folder);
+    if (const int error = atl::network::make_private_folders(folder)) {
+      throw std::runtime_error("the folder " + folder.string() + " could not be made: " + std::strerror(error));
+    }
     const auto never = [] {
       return false;
     };

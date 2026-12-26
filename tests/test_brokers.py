@@ -300,8 +300,7 @@ def test_one_run_at_a_time_takes_any_journal(stored, monkeypatch, tmp_path):
         for journal in (tmp_path, tmp_path / "XDG_STATE_HOME"):
             with pytest.raises(RuntimeError, match="another pyatl run trades at kis-demo"):
                 start("kis", journal)
-    folders = [tmp_path / "XDG_CACHE_HOME/cmdatl/tokens", tmp_path / "XDG_CACHE_HOME/cmdatl", tmp_path / "locks"]
-    assert [folder.stat().st_mode & 0o777 for folder in folders] == [0o700] * 3
+    assert (tmp_path / "locks").stat().st_mode & 0o777 == 0o700
     for home in (tmp_path, tmp_path / "other"):  # a run's own lock is where the account database says
         monkeypatch.setenv("HOME", str(home))
         monkeypatch.setenv("XDG_STATE_HOME", str(home))

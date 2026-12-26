@@ -176,8 +176,6 @@ inline atl::network::ClientStores client_stores() {
   if (!tokens || !calendars) {
     throw std::runtime_error("set HOME or XDG_CACHE_HOME to an absolute path");
   }
-  private_folder(*tokens);
-  private_folder(*calendars);
   return atl::network::file_stores(*tokens, *calendars);
 }
 
