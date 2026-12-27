@@ -97,7 +97,7 @@ def trade(
         account, so settle what it still waits for before changing the key.
     broker : str or Broker
         "mock", or one of the library's brokers, such as "kis" or "upbit". `pyatl.login()` stores a broker's login.
-        Without one, where one login is enough, the variables `<BROKER>_<FIELD>` are read, such as `UPBIT_ACCESS_KEY`.
+        Without one, the broker's environment variables are read, such as `UPBIT_API_KEY` and `UPBIT_SECRET_KEY`.
         Or a broker written in Python, such as `MyBroker()` (`Broker`).
     env : str
         At a broker, "demo", the default where it has one. A broker without a demo trades real money: write
