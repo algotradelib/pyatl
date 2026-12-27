@@ -140,6 +140,7 @@ class MyBroker(pyatl.Broker):
 result = pyatl.trade(Hold(), ["005930"], broker=MyBroker(), interval="1m", journal="mybroker-demo.jsonl")
 ```
 
+- `connect` reads the broker's own login, for example from environment variables; `env` says demo or real.
 - A missing method, an `env` other than "demo" or "real", or, without `calendar`, `intervals` without "1d" refuses the start before `connect`.
 - `calendar(start)` returns a `pyatl.TradingDay` for every market date from `start`, today in the market, a week or more; the run reads it every six hours.
   Its hours govern orders that open or increase a position; an order that only closes toward flat can still be sent outside them.
