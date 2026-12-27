@@ -53,7 +53,7 @@ def stored(monkeypatch, tmp_path):
 
     monkeypatch.setattr(pyatl._trade, "_broker_module", lambda: SimpleNamespace(BrokerRun=run, trade=_brokers.trade))
     for variable in os.environ:  # a login from the environment would reach the broker
-        if variable.split("_")[0].lower() in _brokers.names():
+        if variable.split("_")[0].lower() in (*_brokers.names(), "toss"):
             monkeypatch.delenv(variable)
     return logins
 
@@ -273,8 +273,8 @@ def test_real_money_needs_env_real_written_out(tmp_path):
 
 
 def test_a_login_is_stored_first_and_its_values_never_shown(stored, monkeypatch, tmp_path):
-    monkeypatch.setenv("UPBIT_ACCESS_KEY", "planted-key")
-    with pytest.raises(ValueError, match="set UPBIT_ACCESS_KEY and UPBIT_SECRET_KEY") as caught:
+    monkeypatch.setenv("UPBIT_API_KEY", "planted-key")
+    with pytest.raises(ValueError, match="set UPBIT_API_KEY and UPBIT_SECRET_KEY") as caught:
         start("upbit", tmp_path, env="real")
     monkeypatch.setenv("UPBIT_SECRET_KEY", "planted-secret")
     with pytest.raises(ValueError, match="journal") as later:
@@ -286,6 +286,20 @@ def test_a_login_is_stored_first_and_its_values_never_shown(stored, monkeypatch,
     with pytest.raises(RuntimeError, match="could not be read .OSError") as failed:
         start("kis", tmp_path)
     assert all("planted" not in shown(error.value) for error in (caught, later, wrong, failed))
+
+
+def test_a_kis_demo_run_reads_both_logins_from_variables(stored, monkeypatch, tmp_path):
+    for variable in ("KIS_DEMO_API_KEY", "KIS_DEMO_SECRET_KEY"):
+        monkeypatch.setenv(variable, "planted-demo")
+    with pytest.raises(ValueError, match="KIS_DEMO_ACCOUNT_NUMBER"):
+        start("kis", tmp_path)
+    monkeypatch.setenv("KIS_DEMO_ACCOUNT_NUMBER", "12345678")
+    with pytest.raises(ValueError, match="set KIS_API_KEY and KIS_SECRET_KEY$"):
+        start("kis", tmp_path)
+    for variable in ("KIS_API_KEY", "KIS_SECRET_KEY"):
+        monkeypatch.setenv(variable, "planted-real")
+    with pytest.raises(ValueError, match="journal"):
+        start("kis", tmp_path)
 
 
 def test_one_run_at_a_time_takes_any_journal(stored, monkeypatch, tmp_path):

@@ -15,9 +15,7 @@
 #include <boost/json.hpp>
 
 #include <algorithm>
-#include <cctype>
 #include <cstddef>
-#include <cstdlib>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -138,35 +136,26 @@ inline std::optional<std::string> stored_document(const std::string& name) {
   return nb::cast<std::optional<std::string>>(answer[0]);
 }
 
-/** @brief The login stored as `broker/env`, else, where one login is enough, the variables `<BROKER>_<FIELD>`. */
+/** @brief The login stored as `broker/env`, else the environment variables' (`network::login_variables`). */
 template <class Client>
 Login<Client> find_login(const std::string& broker, const std::string& env) {
   const auto name = broker + "/" + env;
   if (auto document = stored_document(name)) {
     return read_login<Client>(std::move(*document), env, "stored as " + name);
   }
-  std::vector<std::string> values;
+  const bool demo = env == "demo";
   std::string variables;
-  bool missing = split_login<Client>;
-  for (const auto& field : fields_of<Client>(env)) {
-    auto variable = broker + "_" + std::string(field.name_);
-    for (auto& letter : variable) {
-      letter = static_cast<char>(std::toupper(static_cast<unsigned char>(letter)));
-    }
-    const char* value = std::getenv(variable.c_str());
-    values.emplace_back(value != nullptr ? value : "");
-    if (!field.optional_) {
-      missing = missing || values.back().empty();
+  for (const auto& [variable, field] : atl::network::login_variables<Client>(demo)) {
+    if (!field.optional_ && (env == trading_env<Client>() || !field.trading_only_)) {
       variables += (variables.empty() ? "" : " and ") + variable;
     }
   }
-  if (missing) {
-    throw std::invalid_argument(
-      "no login is stored as " + name + ": call pyatl.login(\"" + broker + "\", env=\"" + env + "\")" +
-      (split_login<Client> ? "" : ", or set " + variables)
-    );
+  if (auto document = atl::network::login_from_variables<Client>(demo)) {
+    return read_login<Client>(std::move(*document), env, "from " + variables);
   }
-  return read_login<Client>(document_of<Client>(env, values), env, "from " + variables);
+  throw std::invalid_argument(
+    "no login is stored as " + name + ": call pyatl.login(\"" + broker + "\", env=\"" + env + "\"), or set " + variables
+  );
 }
 
 /** @brief The stores cmdatl shares tokens and calendars through, so one key has one token on the computer. */
