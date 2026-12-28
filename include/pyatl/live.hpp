@@ -1,4 +1,3 @@
-// A Python strategy through the library's live run: what every broker needs, and the mock broker.
 #pragma once
 
 #include <pyatl/adapters.hpp>

@@ -1,4 +1,3 @@
-// One replay: the engine, the bars fed to it in order, and its result.
 #pragma once
 
 #include <pyatl/adapters.hpp>
@@ -120,9 +119,7 @@ Result result_of(const Engine& engine, std::optional<double> periods_per_year) {
   if (result.halted_) {
     out.halted = result.halted_->message_;
   }
-  // The costs are known from the executions alone, so they are read even when no equity point could be valued;
-  // the figures of the curve only when it has a point.
-  // Annualized by the caller's count, else by the periods the replay's own curve shows in a year, not a fixed calendar.
+  // Annualized by the caller's count, else by the periods the replay's own curve shows in a year.
   const auto periods = periods_per_year ? periods_per_year : atl::backtest::counted_periods_per_year(result.equity_);
   out.periods_per_year = periods ? *periods : NAN;
   const auto report = atl::backtest::summarize(result, engine.fills(), periods);
@@ -362,10 +359,7 @@ private:
     }
   }
 
-  // Feeds every series' bars by period end; ties go to the earlier symbol, the order a stable sort by period end
-  // of the series in symbol order gives. Bars of a period usually come from every series (shared dates), so each
-  // step scans the heads in symbol order and feeds those at the earliest end; when steps feed few of many heads,
-  // the rest goes through a heap, so the cost stays O(n log k).
+  /** @brief Feeds every series' bars by period end; ties go to the earlier symbol. */
   void merge(const std::vector<Series>& all, const std::vector<std::size_t>& symbol_of) {
     std::vector<std::size_t> active;
     for (std::size_t k = 0; k < all.size(); ++k) {
@@ -416,13 +410,12 @@ private:
     }
   }
 
-  // The order rules, the library's own for on_bars (which it does not check for on_bar): each symbol's bars
-  // strictly later than its previous one, by period end and by time, and period ends never decreasing across the
-  // replay. feed_series and check_order both decide through these two.
+  /** @brief Whether a bar is strictly later than its symbol's previous one, by period end and by time. */
   static bool later_than(const std::optional<Last>& last, TimePoint end, TimePoint time) {
     return !last || (last->end < end && last->time < time);
   }
 
+  /** @brief Whether a period end is not before the last one fed. */
   static bool not_before(const std::optional<TimePoint>& previous, TimePoint end) {
     return !previous || !(end < *previous);
   }
@@ -479,8 +472,7 @@ private:
     release();
   }
 
-  // The exception's type and message, not the traceback its what() carries. Best effort: formatting runs Python
-  // (a __str__ may raise), and the replay is already failed and released whatever it says.
+  /** @brief The exception's type and message, without its traceback. */
   static std::string describe(nb::python_error& error) noexcept {
     try {
       return std::string(nb::type_name(error.type()).c_str()) + ": " + nb::str(error.value()).c_str();
@@ -493,7 +485,7 @@ private:
     return "a Python exception";
   }
 
-  // The engine first: it holds the adapters, which point at the handlers.
+  /** @brief Drops the engine first: it holds the adapters, which point at the handlers. */
   void release() noexcept {
     engine_.reset();
     handlers_.reset();

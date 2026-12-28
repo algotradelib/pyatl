@@ -1,4 +1,3 @@
-// One function per binding file; module.cpp calls each.
 #pragma once
 
 #include <nanobind/nanobind.h>

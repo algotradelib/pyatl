@@ -1,5 +1,3 @@
-// Bar series, replay settings and pyatl's market: what a replay is given. Includes the library's strategy types
-// (for period ends) but not the engine, so a file that builds series does not compile the replay.
 #pragma once
 
 #include <algotradelib/analytics>

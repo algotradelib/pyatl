@@ -1,4 +1,3 @@
-// pyatl._brokers: a run at one of the library's brokers or at one written in Python, and the checks of a login. POSIX only.
 #include "result.hpp"
 
 #include <pyatl/brokers.hpp>

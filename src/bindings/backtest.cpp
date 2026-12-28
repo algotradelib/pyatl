@@ -1,4 +1,3 @@
-// Replay: one run, fed from Python, finished into a dict. The only binding file that compiles the engine.
 #include "arrays.hpp"
 #include "bindings.hpp"
 
@@ -113,8 +112,7 @@ void feed_bars(
   replay.feed_block(block);
 }
 
-// The garbage collector's view of a replay: the Python objects its handlers keep (the strategy's bound methods),
-// so a cycle through a strategy that keeps its replay can be collected (nanobind's reference-leak guide).
+/** @brief Shows the garbage collector the Python objects a replay's handlers keep. */
 int replay_traverse(PyObject* self, visitproc visit, void* arg) {
   Py_VISIT(Py_TYPE(self));
   if (!nb::inst_ready(self)) {

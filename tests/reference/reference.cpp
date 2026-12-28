@@ -1,4 +1,3 @@
-// test_trade.py's strategies in C++, on the library's live::trade or its backtest: bars in, fills out.
 #include <algotradelib/backtest>
 #include <algotradelib/krx>
 #include <algotradelib/live>

@@ -1,4 +1,3 @@
-// The run at a broker, rehearsed on the mock broker and on fast time; built by the tests (conftest.py).
 #include "result.hpp"
 
 #include <pyatl/live.hpp>

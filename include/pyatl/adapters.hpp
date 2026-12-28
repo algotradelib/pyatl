@@ -1,10 +1,3 @@
-// The C++ strategies the library runs, each forwarding to a duck-typed Python object.
-//
-// The library detects handlers at compile time and refuses a strategy that declares both on_bar and
-// on_bars, so there is one adapter per bar handler, chosen by what the Python class defines. on_start and on_stop
-// are always declared and call Python only if the class defines them.
-//
-// The GIL is held for the whole replay: taking it per call costs ~50 ns and collapses under threads.
 #pragma once
 
 #include <pyatl/views.hpp>

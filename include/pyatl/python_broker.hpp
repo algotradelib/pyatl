@@ -1,4 +1,3 @@
-// A broker written in Python: one compiled broker that calls the object's methods, and the run at it. POSIX only.
 #pragma once
 
 #include <pyatl/steps.hpp>

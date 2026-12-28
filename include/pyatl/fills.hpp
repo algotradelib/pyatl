@@ -1,4 +1,3 @@
-// The library's fill model from the settings, for a replay and for the mock market.
 #pragma once
 
 #include <pyatl/series.hpp>

@@ -1,4 +1,3 @@
-// Bar and Context, as a strategy handler receives them.
 #include "bindings.hpp"
 
 #include <pyatl/views.hpp>

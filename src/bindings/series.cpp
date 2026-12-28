@@ -1,4 +1,3 @@
-// Series from NumPy columns, and the replay settings.
 #include "bindings.hpp"
 
 #include <pyatl/series.hpp>

@@ -1,4 +1,3 @@
-// pyatl._live: a run on the mock broker.
 #include "result.hpp"
 
 #include <pyatl/live.hpp>

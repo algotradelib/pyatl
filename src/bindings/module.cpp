@@ -1,4 +1,3 @@
-// pyatl._core: the bindings. The Python package (src/pyatl) is the public API; this module is its engine.
 #include "bindings.hpp"
 
 #include <algotradelib/version>

@@ -1,4 +1,3 @@
-// Trading at the library's brokers: what differs between them is asked of their traits (`BrokerSetup`, `BrokerCaps`).
 #pragma once
 
 #include <pyatl/steps.hpp>

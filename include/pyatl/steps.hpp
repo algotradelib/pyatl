@@ -1,4 +1,3 @@
-// A run at a broker: the library's live run behind a gate that keeps it to its own orders. POSIX only.
 #pragma once
 
 #include <pyatl/live.hpp>

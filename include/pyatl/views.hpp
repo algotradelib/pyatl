@@ -1,5 +1,3 @@
-// What a Python strategy sees: a bar of plain numbers and a context. Both are created once per run and
-// refilled on every call (a new object per call costs more than the call itself).
 #pragma once
 
 #include <pyatl/series.hpp>
@@ -194,7 +192,7 @@ private:
   const std::unordered_map<std::string, atl::InstrumentId>* ids_;
   atl::Currency currency_;
   void* ctx_{nullptr};
-  // The symbols this call has stated, each by its address in `ids_`.
+  /** @brief The symbols this call has stated, each by its address in `ids_`. */
   std::vector<const atl::InstrumentId*> targeted_, ordered_;
   void (*submit_)(void*, const atl::InstrumentId&, std::int64_t){nullptr};
   void (*order_)(void*, atl::strategy::OrderIntent){nullptr};
