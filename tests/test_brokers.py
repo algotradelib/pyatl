@@ -247,6 +247,7 @@ def test_a_target_is_priced_off_its_last_close(tmp_path):
 
 
 def test_every_broker_stores_each_login_it_takes(stored, monkeypatch):
+    names = set()
     for broker in _brokers.names():
         for env in (None, "real"):
             try:
@@ -261,14 +262,29 @@ def test_every_broker_stores_each_login_it_takes(stored, monkeypatch):
             ((name, document),) = stored.items()
             fields = [prompt.split(" (")[0].replace(" ", "_") for prompt, answer in zip(prompts, answers) if answer]
             assert name.startswith(f"{broker}/") and set(document) - {"demo"} == set(fields)
+            names.add(name)
             stored.clear()
+    assert {f"{broker}/{env}" for broker in ("kis", "kiwoom", "alpaca", "binance") for env in ("demo", "real")} < names
 
 
 def test_real_money_needs_env_real_written_out(tmp_path):
     for broker in _brokers.names():
         with pytest.raises(ValueError, match="has no demo|no login is stored|give cash"):
             start(broker, tmp_path)
-    with pytest.raises(ValueError, match="env 'real' is not available at kis"):
+    for broker in _brokers.names():
+        with pytest.raises(ValueError, match=f"no login is stored as {broker}/real|give cash"):
+            start(broker, tmp_path, env="real")
+    with pytest.raises(ValueError, match="env 'demo' is not available at upbit; use 'real'"):
+        start("upbit", tmp_path, env="demo")
+
+
+def test_a_real_kis_run_reads_its_own_login_only(stored, monkeypatch, tmp_path):
+    monkeypatch.setenv("KIS_DEMO_ACCOUNT_NUMBER", "12345678")
+    stored["kis/real"] = KIS_REAL  # stored to read market data
+    with pytest.raises(ValueError, match="account_number"):
+        start("kis", tmp_path, env="real")
+    stored["kis/real"] = KIS_REAL | {"account_number": "12345678"}
+    with pytest.raises(ValueError, match="journal"):
         start("kis", tmp_path, env="real")
 
 
@@ -335,3 +351,6 @@ def test_the_account_is_in_the_journals_scope(stored, tmp_path):
             start("kis", journal)
         scopes.append(str(caught.value).rsplit(" ", 1)[1])
     assert scopes[0] != scopes[1] and scopes[0] == scopes[2]
+    stored["kis/real"] = KIS_REAL | {"account_number": "11111111"}
+    with pytest.raises(ValueError, match="belongs to mock:pyatl, not to kis-real-"):
+        start("kis", journal, env="real")

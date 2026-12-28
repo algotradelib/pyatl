@@ -15,20 +15,20 @@ Nothing typed is shown, and nothing is sent to the broker.
 ```python
 import pyatl
 
-pyatl.login("kis")  # the demo; a broker without one: pyatl.login("upbit", env="real")
+pyatl.login("kis")  # the demo
+pyatl.login("upbit", env="real")  # a real account
 ```
 
 Without a stored login, `trade()` reads the broker's environment variables.
 
-| Broker | Variables |
-|---|---|
-| KIS, the demo | `KIS_DEMO_API_KEY`, `KIS_DEMO_SECRET_KEY`, `KIS_DEMO_ACCOUNT_NUMBER` |
-| KIS, the real login that reads market data | `KIS_API_KEY`, `KIS_SECRET_KEY` |
-| Kiwoom | `KIWOOM_DEMO_API_KEY`, `KIWOOM_DEMO_SECRET_KEY` |
-| Toss Securities | `TOSS_API_KEY` (the client ID), `TOSS_SECRET_KEY` |
-| Alpaca | `ALPACA_DEMO_API_KEY`, `ALPACA_DEMO_SECRET_KEY` |
-| Upbit | `UPBIT_API_KEY` (the access key), `UPBIT_SECRET_KEY` |
-| Binance | `BINANCE_DEMO_API_KEY`, `BINANCE_DEMO_SECRET_KEY` |
+| Broker | `env="demo"` | `env="real"` |
+|---|---|---|
+| KIS | `KIS_DEMO_API_KEY`, `KIS_DEMO_SECRET_KEY`, `KIS_DEMO_ACCOUNT_NUMBER` | `KIS_API_KEY`, `KIS_SECRET_KEY`, `KIS_ACCOUNT_NUMBER` |
+| Kiwoom | `KIWOOM_DEMO_API_KEY`, `KIWOOM_DEMO_SECRET_KEY` | `KIWOOM_API_KEY`, `KIWOOM_SECRET_KEY` |
+| Toss Securities | none | `TOSS_API_KEY` (the client ID), `TOSS_SECRET_KEY` |
+| Alpaca | `ALPACA_DEMO_API_KEY`, `ALPACA_DEMO_SECRET_KEY` | `ALPACA_API_KEY`, `ALPACA_SECRET_KEY` |
+| Upbit | none | `UPBIT_API_KEY` (the access key), `UPBIT_SECRET_KEY` |
+| Binance | `BINANCE_DEMO_API_KEY`, `BINANCE_DEMO_SECRET_KEY` | `BINANCE_API_KEY`, `BINANCE_SECRET_KEY` |
 
 The names are algotradelib's: [`login_variables.hpp`](https://algotradelib.github.io/cpp/login__variables_8hpp.html) lists them all.
 
@@ -45,8 +45,8 @@ print(result.ending, result.open_orders)
 ```
 
 `interval` is one the broker gives bars for, such as "1m" or "1d".
-`env` is "demo" where the broker has one.
-A broker without a demo trades real money, and only with `env="real"` written out.
+`env="demo"` trades the broker's demo account and is the default; Toss Securities and Upbit have none.
+`env="real"` trades real money at any of the brokers, and is always written out.
 `limit_offset` sends each target as a limit that far from the last close; without it a target is a market order.
 `fills`, `orders` and `positions` are None at a broker, and `cash` too unless the run has `cash=`; `open_orders` lists the others' orders left on the symbols.
 
@@ -71,12 +71,12 @@ A broker without a demo trades real money, and only with `env="real"` written ou
 
 ### KIS (`kis`)
 
-- The demo reads market data with a real login: store both, `pyatl.login("kis")` and `pyatl.login("kis", env="real")`, or set both rows of variables.
+- The demo reads market data with a real login: store both, `pyatl.login("kis")` and `pyatl.login("kis", env="real")`, or set both columns of variables.
+  That real login needs no account number, unless it trades too.
 - KIS gives one access token a minute: a start right after another waits that minute once.
 
 ### Kiwoom (`kiwoom`)
 
-- Demo only.
 - The run assumes what Kiwoom does not document: a holdings read lists every position, and a row's tradable quantity covers the whole holding.
 - Kiwoom states no trading calendar: the run checks every minute that the market trades that day.
 
@@ -87,7 +87,7 @@ A broker without a demo trades real money, and only with `env="real"` written ou
 
 ### Alpaca (`alpaca`)
 
-- Demo (paper trading) only.
+- The demo is Alpaca's paper trading.
 - Alpaca states no buying power: `cash=` is required, what a new run may spend, with its fees from `commission`, `min_commission` and `sell_tax`.
   A journal that holds a run goes on with that run's own balance; `result.cash` is its cash as last booked.
   An order shown "accepted" may still need booking on the same journal, even when no order is open.
@@ -102,8 +102,9 @@ A broker without a demo trades real money, and only with `env="real"` written ou
 
 ### Binance (`binance`)
 
-- The testnet only (`env="demo"`); the login is an API key and its Ed25519 private key.
-  `pyatl.login()` takes the key's whole base64 body if it fits on one line; otherwise its full PEM text goes through `BINANCE_DEMO_SECRET_KEY`.
+- The demo is Binance's testnet; the login is an API key and its Ed25519 private key.
+  `pyatl.login()` takes the key's whole base64 body if it fits on one line; otherwise its full PEM text goes through `BINANCE_SECRET_KEY`, or `BINANCE_DEMO_SECRET_KEY` for the testnet.
+- A buy's fee can be taken from the coin bought, so a position can be a little under its target.
 - A limit is good until cancelled, but an order's number may come back on another day: one resting past 00:00 UTC is no longer the run's.
   Ctrl-C then raises, naming it; cancel it by hand.
 

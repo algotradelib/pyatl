@@ -19,8 +19,8 @@ def login(broker: str, env: str | None = None) -> None:
     broker : str
         One of the brokers `trade()` takes.
     env : str
-        "demo" (the default where the broker has one) or "real". A broker without a demo trades real money, so its
-        login is `env="real"`, written out. Where a demo account reads market data with a real login, store both.
+        "demo" (the default where the broker has one) or "real", which is written out. Where a demo account reads
+        market data with a real login (KIS), store both; the real one names an account only if it trades.
 
     Raises
     ------

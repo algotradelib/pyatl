@@ -32,40 +32,44 @@ using SetupOf = atl::BrokerSetup<atl::BrokerTraits<Client>>;
 template <class Client>
 inline constexpr bool split_login = SetupOf<Client>::has_demo && SetupOf<Client>::demo_needs_real_market_data;
 
-/** @brief The environment the broker trades in: its demo where it has one, else real money. */
-template <class Client>
-std::string trading_env() {
-  return SetupOf<Client>::has_demo ? "demo" : "real";
-}
-
 /**
- * @brief The environment asked for: the one the broker trades in, its demo by default, or for a login the real one a
- *   demo reads market data with.
- * @throws std::invalid_argument for another, and for none where real money is traded.
+ * @brief The environment asked for: the broker's demo by default, or real money where it is written out.
+ * @throws std::invalid_argument for one the broker does not have, and for none where it has no demo.
  */
 template <class Client>
-std::string env_of(const std::string& broker, const std::optional<std::string>& env, bool login) {
-  const auto trading = trading_env<Client>();
-  if (env ? *env == trading || (login && split_login<Client> && *env == "real") : trading == "demo") {
-    return env.value_or(trading);
-  }
-  if (!env) {
+std::string env_of(const std::string& broker, const std::optional<std::string>& env) {
+  constexpr bool has_demo = SetupOf<Client>::has_demo;
+  if (!env && !has_demo) {
     throw std::invalid_argument(broker + " has no demo: write env=\"real\" to trade with real money");
   }
-  const auto also = login && split_login<Client> ? " or 'real'" : "";
-  throw std::invalid_argument("env '" + *env + "' is not available at " + broker + "; use '" + trading + "'" + also);
+  auto asked = env.value_or("demo");
+  if (asked != "real" && !(has_demo && asked == "demo")) {
+    throw std::invalid_argument(
+      "env '" + asked + "' is not available at " + broker + "; use " + (has_demo ? "'demo' or 'real'" : "'real'")
+    );
+  }
+  return asked;
 }
 
-/** @brief The fields of a login of `env`: one that only reads market data names no account. */
+/** @brief The fields of a login of `env`; a real one that a demo may read market data with can name no account. */
 template <class Client>
 std::vector<atl::LoginField> fields_of(const std::string& env) {
-  std::vector<atl::LoginField> fields;
-  for (const auto& field : SetupOf<Client>::login_fields) {
-    if (env == trading_env<Client>() || !field.trading_only_) {
-      fields.push_back(field);
-    }
+  const auto& stated = SetupOf<Client>::login_fields;
+  std::vector<atl::LoginField> fields(stated.begin(), stated.end());
+  for (auto& field : fields) {
+    field.optional_ = field.optional_ || (split_login<Client> && env == "real" && field.trading_only_);
   }
   return fields;
+}
+
+/** @brief Whether a login's document holds every field an account that trades needs. */
+template <class Client>
+bool names_account(const std::string& document) {
+  const auto object = boost::json::parse(document).as_object();
+  const auto& fields = SetupOf<Client>::login_fields;
+  return std::all_of(fields.begin(), fields.end(), [&](const atl::LoginField& field) {
+    return field.optional_ || object.contains(field.name_);
+  });
 }
 
 /** @brief A login as the library takes it. */
@@ -88,18 +92,20 @@ std::optional<typename atl::BrokerTraits<Client>::Account> account_of(const Logi
   }
 }
 
-/** @brief The login in a document. @throws std::invalid_argument naming a field or `origin`, never a value. */
+/**
+ * @brief The login in a document; one that `trades` must name its account.
+ * @throws std::invalid_argument naming a field or `origin`, never a value.
+ */
 template <class Client>
-Login<Client> read_login(std::string document, const std::string& env, std::string origin) {
+Login<Client> read_login(std::string document, const std::string& env, std::string origin, bool trades) {
   Login<Client> login{{}, std::move(document), std::move(origin)};
   try {
-    login.config = atl::krx::login_config<typename atl::BrokerTraits<Client>::Config>(
-      login.document, login.origin, env == trading_env<Client>()
-    );
+    login.config =
+      atl::krx::login_config<typename atl::BrokerTraits<Client>::Config>(login.document, login.origin, trades);
     if (atl::is_demo_login(login.config) != (env == "demo")) {
       throw std::invalid_argument("the login " + login.origin + " is not for env '" + env + "'");
     }
-    if (env == trading_env<Client>()) {
+    if (trades) {
       (void)account_of(login);
     }
   } catch (const std::exception& error) {
@@ -138,20 +144,20 @@ inline std::optional<std::string> stored_document(const std::string& name) {
 
 /** @brief The login stored as `broker/env`, else the environment variables' (`network::login_variables`). */
 template <class Client>
-Login<Client> find_login(const std::string& broker, const std::string& env) {
+Login<Client> find_login(const std::string& broker, const std::string& env, bool trades) {
   const auto name = broker + "/" + env;
   if (auto document = stored_document(name)) {
-    return read_login<Client>(std::move(*document), env, "stored as " + name);
+    return read_login<Client>(std::move(*document), env, "stored as " + name, trades);
   }
   const bool demo = env == "demo";
   std::string variables;
   for (const auto& [variable, field] : atl::network::login_variables<Client>(demo)) {
-    if (!field.optional_ && (env == trading_env<Client>() || !field.trading_only_)) {
+    if (!field.optional_ && (trades || !field.trading_only_)) {
       variables += (variables.empty() ? "" : " and ") + variable;
     }
   }
   if (auto document = atl::network::login_from_variables<Client>(demo)) {
-    return read_login<Client>(std::move(*document), env, "from " + variables);
+    return read_login<Client>(std::move(*document), env, "from " + variables, trades);
   }
   throw std::invalid_argument(
     "no login is stored as " + name + ": call pyatl.login(\"" + broker + "\", env=\"" + env + "\"), or set " + variables
@@ -205,17 +211,17 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
     Setup::market && !Setup::login_fields.empty(), "pyatl trades where the traits state a market and login"
   );
   constexpr auto market = *Setup::market;
-  const auto env = env_of<Client>(asked.broker, asked.env, false);
+  const auto env = env_of<Client>(asked.broker, asked.env);
 
   auto run = broker_settings<typename Sessions::MarketSession>(
     asked, asked.broker, market, atl::BrokerCaps<Client>::has_buying_power, atl::BrokerCaps<Client>::supports_interval
   );
   run.default_route_ = Setup::requires_order_venue ? market.order_venue_ : atl::Venue::UNSPECIFIED;
 
-  const auto login = find_login<Client>(asked.broker, env);
+  const auto login = find_login<Client>(asked.broker, env, true);
   std::optional<Login<Client>> reader;
-  if (split_login<Client>) {
-    reader = find_login<Client>(asked.broker, "real");
+  if (split_login<Client> && env == "demo") {
+    reader = find_login<Client>(asked.broker, "real", false);
   }
   const RunLock lock(lock_folder_of(asked), asked.broker + "-" + env);
   const auto tls = atl::network::verified_tls();
@@ -277,7 +283,7 @@ inline std::pair<std::string, std::vector<std::string>> login_prompts(
 ) {
   return at_broker(broker, [&](auto tag) {
     using Client = typename decltype(tag)::type;
-    std::pair<std::string, std::vector<std::string>> out{env_of<Client>(broker, env, true), {}};
+    std::pair<std::string, std::vector<std::string>> out{env_of<Client>(broker, env), {}};
     for (const auto& field : fields_of<Client>(out.first)) {
       auto prompt = std::string(field.name_);
       std::replace(prompt.begin(), prompt.end(), '_', ' ');
@@ -297,8 +303,8 @@ inline std::string login_document(
 ) {
   return at_broker(broker, [&](auto tag) {
     using Client = typename decltype(tag)::type;
-    auto text = document_of<Client>(env_of<Client>(broker, env, true), answers);
-    (void)read_login<Client>(text, env, "as typed");
+    auto text = document_of<Client>(env_of<Client>(broker, env), answers);
+    (void)read_login<Client>(text, env, "as typed", names_account<Client>(text));
     return text;
   });
 }

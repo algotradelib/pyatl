@@ -100,8 +100,8 @@ def trade(
         Without one, the broker's environment variables are read, such as `UPBIT_API_KEY` and `UPBIT_SECRET_KEY`.
         Or a broker written in Python, such as `MyBroker()` (`Broker`).
     env : str
-        At a broker, "demo", the default where it has one. A broker without a demo trades real money: write
-        `env="real"`. A broker written in Python is given "demo", the default, or "real".
+        At a broker, "demo", the default where it has one, or "real" to trade real money, which is always written
+        out. A broker written in Python is given "demo", the default, or "real".
     warmup : int
         How many periods the strategy is shown first, as history: its targets and orders on them are not sent.
     interval : str
