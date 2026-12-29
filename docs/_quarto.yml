@@ -9,7 +9,7 @@ website:
   title: "pyatl"
   description: "Python strategies on algotradelib's C++ backtest"
   favicon: favicon/favicon.ico
-  site-url: https://algotradelib.github.io/python/
+  site-url: https://algotradelib.github.io/pyatl/
   repo-url: https://github.com/algotradelib/pyatl
   page-navigation: true
   page-footer:
@@ -34,7 +34,7 @@ website:
           - text: Trading at a broker
             file: guides/brokers.qmd
       - text: algotradelib (C++)
-        href: https://algotradelib.github.io/cpp/
+        href: https://algotradelib.github.io/algotradelib/
     right:
       - icon: github
         href: https://github.com/algotradelib/pyatl

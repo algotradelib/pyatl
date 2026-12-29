@@ -41,7 +41,7 @@ classifiers = [
 dependencies = ["numpy>=1.26"]
 
 [project.urls]
-Homepage = "https://algotradelib.github.io/python/"
+Homepage = "https://algotradelib.github.io/pyatl/"
 Source = "https://github.com/algotradelib/pyatl"
 Issues = "https://github.com/algotradelib/pyatl/issues"
 algotradelib = "https://github.com/algotradelib/algotradelib"

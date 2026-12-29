@@ -33,8 +33,8 @@ print(result.closing_equity, result.total_return, result.max_drawdown)
 
 ## Documentation
 
-- [Get started](https://algotradelib.github.io/python/get_started.html): a first backtest, its result and a mock run.
-- [Reference](https://algotradelib.github.io/python/reference/): every function and class.
+- [Get started](https://algotradelib.github.io/pyatl/get_started.html): a first backtest, its result and a mock run.
+- [Reference](https://algotradelib.github.io/pyatl/reference/): every function and class.
 
 ## Install
 

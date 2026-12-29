@@ -30,7 +30,7 @@ Without a stored login, `trade()` reads the broker's environment variables.
 | Upbit | none | `UPBIT_API_KEY` (the access key), `UPBIT_SECRET_KEY` |
 | Binance | `BINANCE_DEMO_API_KEY`, `BINANCE_DEMO_SECRET_KEY` | `BINANCE_API_KEY`, `BINANCE_SECRET_KEY` |
 
-The names are algotradelib's: [`login_variables.hpp`](https://algotradelib.github.io/cpp/login__variables_8hpp.html) lists them all.
+The names are algotradelib's: [`login_variables.hpp`](https://algotradelib.github.io/algotradelib/login__variables_8hpp.html) lists them all.
 
 ## A run
 
