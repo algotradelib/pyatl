@@ -1,7 +1,5 @@
-# Renders the quartodoc site (docs/build.sh) and, from main, deploys it into algotradelib.github.io/python.
-# The deploy never force-pushes: the Hugo site and the library's Doxygen pages deploy to the same repository, so after
-# a concurrent deploy this one rebases and retries, and fails on a conflict, instead of overwriting it. A push to
-# another listed branch renders only.
+# Renders the quartodoc site (docs/build.sh) and, from main, deploys it to the gh-pages branch.
+# A push to another listed branch renders only.
 on:
   push:
     branches: [main, master, develop]
@@ -10,7 +8,7 @@ on:
 name: quartodoc
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: quartodoc-${{ github.event_name == 'pull_request' && github.run_id || 'deploy' }}
@@ -39,16 +37,15 @@ jobs:
       - uses: quarto-dev/quarto-actions/setup@v2
 
       - name: Render
-        run: docs/build.sh
+        run: |
+          docs/build.sh
+          touch docs/_site/.nojekyll
 
-      - name: Deploy to algotradelib.github.io/python
+      - name: Deploy to algotradelib.github.io/pyatl
         if: github.event_name != 'pull_request' && github.ref_name == 'main' && !github.event.repository.fork
         uses: JamesIves/github-pages-deploy-action@v4.9.0
         with:
-          token: ${{ secrets.ALGOTRADELIB_PAGE_PAT }}
-          repository-name: algotradelib/algotradelib.github.io
-          branch: main
+          branch: gh-pages
           folder: docs/_site
-          target-folder: python
           clean: true
-          force: false
+          single-commit: true
