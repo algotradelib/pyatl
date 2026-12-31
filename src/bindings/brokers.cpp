@@ -4,6 +4,8 @@
 #include <pyatl/python_broker.hpp>
 
 // Compiles Boost.JSON in, so a wheel needs no Boost library.
+#include <algotradelib/charconv>
+
 #include <boost/json/src.hpp>
 
 #include <nanobind/stl/map.h>
