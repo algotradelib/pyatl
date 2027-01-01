@@ -57,6 +57,7 @@ def main():
         # Commission and tax: a Korean online brokerage's order of magnitude.
         commission=0.00015,
         sell_tax=0.002,
+        market="kr",
     )
     print(f"bars {result.bars}, fills {len(result.fills['side'])}")
     print(f"equity {result.opening_equity} -> {result.closing_equity}")

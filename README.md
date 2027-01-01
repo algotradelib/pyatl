@@ -23,7 +23,7 @@ class Hold:
 
 
 frame = pd.read_csv("bars.csv", parse_dates=["time"])
-result = pyatl.backtest(Hold(), {"005930": frame}, commission=0.00015, sell_tax=0.002)
+result = pyatl.backtest(Hold(), {"005930": frame}, commission=0.00015, sell_tax=0.002, market="kr")
 print(result.closing_equity, result.total_return, result.max_drawdown)
 ```
 
@@ -46,7 +46,7 @@ pip install git+https://github.com/algotradelib/pyatl.git
 
 ## Status
 
-Early: it backtests Korean (KRX) stocks in whole shares; trading at a broker, one of the library's or one written in Python, is new.
+Early: it backtests Korean and US stocks and crypto, in whole numbers; trading at a broker, one of the library's or one written in Python, is new.
 
 ## Acknowledgements
 

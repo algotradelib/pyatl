@@ -6,7 +6,7 @@ A strategy is any object with `on_bar(ctx, bar)` or `on_bars(ctx, bars)`; it nee
         def on_bar(self, ctx, bar):
             ctx.target(bar.symbol, 10)
 
-    result = pyatl.backtest(Hold(), {"005930": frame})
+    result = pyatl.backtest(Hold(), {"005930": frame}, market="kr")
 
 `pyatl.trade` runs the same strategy through the live trading loop, on a mock broker or at a real one.
 """

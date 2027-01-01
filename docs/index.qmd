@@ -21,7 +21,7 @@ class Hold:
         ctx.target(bar.symbol, 10)  # hold 10 shares, bought at the next bar's open
 
 frame = pd.read_csv("bars.csv", parse_dates=["time"])
-result = pyatl.backtest(Hold(), {"005930": frame}, commission=0.00015, sell_tax=0.002)
+result = pyatl.backtest(Hold(), {"005930": frame}, commission=0.00015, sell_tax=0.002, market="kr")
 print(result.closing_equity, result.total_return, result.max_drawdown)
 ```
 
@@ -51,7 +51,7 @@ NumPy is its only Python dependency; the examples read data with pandas, install
 ## Status
 
 Early.
-pyatl backtests Korean (KRX) stocks in whole shares.
+pyatl backtests Korean (KRX) and US stocks and crypto, in whole numbers; `market=` names the market, "us" by default.
 A position below zero needs `shorts=True`; no borrow is modelled.
 `trade()` runs on a mock broker, at one of algotradelib's brokers or at one written in Python.
-Other markets on the mock, stop orders and cancelling an order are not supported yet.
+Stop orders and cancelling an order are not supported yet.

@@ -43,7 +43,7 @@ class Crossover:
 
 
 result = pyatl.backtest(
-    Crossover(), {"005930": frame}, commission=0.00015, sell_tax=0.002
+    Crossover(), {"005930": frame}, commission=0.00015, sell_tax=0.002, market="kr"
 )
 print(f"{result.bars} bars, {len(result.fills['time'])} fills")
 print(f"equity {result.opening_equity} -> {result.closing_equity}")
@@ -65,7 +65,7 @@ The summary holds the library's figures and what did not go as asked:
 ```{python}
 print(f"Sharpe {result.sharpe:.3f}, Sortino {result.sortino:.3f}")
 print(f"max drawdown {result.max_drawdown:.2%}, turnover {result.turnover:.2f}")
-print(f"commission {result.commission_paid:,.0f} KRW, tax {result.tax_paid:,.0f} KRW")
+print(f"commission {result.commission_paid:,.0f} {result.currency}, tax {result.tax_paid:,.0f} {result.currency}")
 print(f"refused {len(result.refused['symbol'])}, unfilled {result.unfilled}")
 print(f"unvalued bars {result.unvalued_bars}")
 ```
@@ -77,7 +77,7 @@ A `Replay` takes them in as many calls as you like, in the order you define, and
 
 ```{python}
 replay = pyatl.Replay(
-    Crossover(), ["005930"], commission=0.00015, sell_tax=0.002
+    Crossover(), ["005930"], commission=0.00015, sell_tax=0.002, market="kr"
 )
 for quarter in np.array_split(np.arange(len(frame)), 4):
     replay.feed({"005930": frame.iloc[quarter]})
@@ -98,7 +98,8 @@ import tempfile
 
 with tempfile.TemporaryDirectory() as folder:
     run = pyatl.trade(
-        Crossover(), {"005930": frame}, journal=f"{folder}/run.jsonl", commission=0.00015, sell_tax=0.002
+        Crossover(), {"005930": frame}, journal=f"{folder}/run.jsonl", commission=0.00015, sell_tax=0.002,
+        market="kr"
     )
 print(run.ending, run.cash, run.positions)
 pd.DataFrame(run.orders).head()

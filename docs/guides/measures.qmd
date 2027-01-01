@@ -28,7 +28,7 @@ class Momentum:
 
 
 result = pyatl.backtest(
-    Momentum(), {"005930": frame}, commission=0.00015, sell_tax=0.002
+    Momentum(), {"005930": frame}, commission=0.00015, sell_tax=0.002, market="kr"
 )
 ```
 
@@ -64,4 +64,4 @@ print(f"CAGR {cagr:.2%}, one-day VaR(95%) {var_95:.2%}")
 print(f"shares bought {trades.get('buy', 0):.0f}")
 ```
 
-Costs per fill are columns too: `commission`, `tax` (KRW) and `slippage` (the price per share given up, already in `price`).
+Costs per fill are columns too: `commission`, `tax` and `slippage` (the price per share given up, already in `price`).
