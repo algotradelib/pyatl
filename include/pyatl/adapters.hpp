@@ -1,17 +1,19 @@
 #pragma once
 
-#include <pyatl/views.hpp>
+#include <pyatl/package.hpp>
 
 #include <nanobind/nanobind.h>
 
+#include <string>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace pyatl {
 
-namespace nb = nanobind;
-
 /** The Python objects one run hands to every call. Owned by the caller, outlives the engine. */
-struct Handlers {
+struct Handlers : Package {
+  std::unordered_map<std::string, atl::InstrumentId> ids; // `ctx` refers to it
   nb::object ctx_obj;
   Context* ctx;
   nb::object bar_obj;
@@ -21,8 +23,9 @@ struct Handlers {
   nb::object on_start, on_bar, on_bars, on_stop; // None when the class lacks it
 
   explicit Handlers(
-    nb::handle strategy, const std::unordered_map<std::string, atl::InstrumentId>& ids, atl::Currency currency
-  ) {
+    nb::handle strategy, std::unordered_map<std::string, atl::InstrumentId> symbols, atl::Currency currency
+  )
+  : ids(std::move(symbols)) {
     ctx_obj = nb::cast(Context(&ids, std::move(currency)));
     ctx = nb::inst_ptr<Context>(ctx_obj);
     bar_obj = nb::cast(Bar{});
@@ -34,6 +37,13 @@ struct Handlers {
     on_bar = method("on_bar");
     on_bars = method("on_bars");
     on_stop = method("on_stop");
+  }
+
+  Handlers(const Handlers&) = delete;
+  Handlers& operator=(const Handlers&) = delete;
+
+  /** @throws nb::type_error unless the strategy has one of `on_bar` and `on_bars`. */
+  void check() const {
     if (on_bar.is_none() == on_bars.is_none()) {
       throw nb::type_error(
         takes_bar() ?

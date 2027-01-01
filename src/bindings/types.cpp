@@ -1,6 +1,6 @@
 #include "bindings.hpp"
 
-#include <pyatl/views.hpp>
+#include <pyatl/package.hpp>
 
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
@@ -114,8 +114,8 @@ void pyatl::bind_types(nb::module_& m) {
       "quantity : int\n"
       "    The shares to buy, above 0.\n"
       "limit : float, optional\n"
-      "    The highest price to pay, rounded down to the tick grid; within floating-point error of a whole\n"
-      "    won, it counts as that won first. None is a market order, which fills as a target's does.\n\n"
+      "    The highest price to pay, rounded down to the tick grid; within floating-point error of a\n"
+      "    decimal of that grid, it counts as that decimal first. None is a market order, which fills as a target's does.\n\n"
       "Raises\n"
       "------\n"
       "ValueError\n"
@@ -137,8 +137,8 @@ void pyatl::bind_types(nb::module_& m) {
       "quantity : int\n"
       "    The shares to sell, above 0.\n"
       "limit : float, optional\n"
-      "    The lowest price to take, rounded up to the tick grid; within floating-point error of a whole\n"
-      "    won, it counts as that won first. None is a market order.\n\n"
+      "    The lowest price to take, rounded up to the tick grid; within floating-point error of a\n"
+      "    decimal of that grid, it counts as that decimal first. None is a market order.\n\n"
       "Raises\n"
       "------\n"
       "ValueError\n"
@@ -160,7 +160,7 @@ void pyatl::bind_types(nb::module_& m) {
     )
     .def(
       "cash", &Context::cash,
-      "Cash in the replay's currency (KRW).\n\n"
+      "Cash in the currency of the run's market.\n\n"
       "Returns\n"
       "-------\n"
       "float or None\n"

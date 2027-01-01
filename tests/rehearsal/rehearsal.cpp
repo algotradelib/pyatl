@@ -142,8 +142,10 @@ struct Rehearsal {
   ) {
     std::vector<atl::BarSeries> bars;
     std::vector<atl::Instrument> instruments;
+    Settings korean;
+    korean.market = "kr";
     for (const auto& series : data) {
-      instruments.push_back(market::reference_of(series.symbol));
+      instruments.push_back(instrument_of(korean, series.symbol));
       instruments.back().price_rule_.bands_ = {{atl::Decimal64(0, 0), atl::Decimal64(1, 2)}};
       if (run.universe_.size() == 1) {
         instruments.back().price_rule_.kind_ = atl::PriceRule::Kind::UNCONSTRAINED;
@@ -156,7 +158,7 @@ struct Rehearsal {
       bars.back().instrument_ = instruments.back().id_;
       bars.back().interval_ = series.interval;
       bars.back().stamp_ = series.stamp;
-      bars.back().currency_ = market::currency();
+      bars.back().currency_ = currency_of(korean);
       bars.back().bars_ = series.bars;
     }
     BrokerRun asked;
@@ -165,7 +167,7 @@ struct Rehearsal {
         asked.amounts[name] = *value;
       }
     }
-    run.limits_ = limits_of(asked, !cash, market::currency());
+    run.limits_ = limits_of(asked, !cash, currency_of(korean));
     run.schedule_.tick_ = MARKET_STEP;
     for (
       auto* every :
@@ -177,7 +179,7 @@ struct Rehearsal {
     run.window_ =
       atl::live::session_window(atl::BrokerMarket{atl::Country::KR, atl::Venue::COMBINED, atl::Venue::KRX, "KRW"});
     atl::mock::MarketSettings settings;
-    settings.cash_ = atl::Money{atl::Decimal64(1'000'000, 0), market::currency()};
+    settings.cash_ = atl::Money{atl::Decimal64(1'000'000, 0), currency_of(korean)};
     settings.start_ = data.front().ends[start];
     settings.session_ = run.window_;
     last_bar = data.front().ends.back();

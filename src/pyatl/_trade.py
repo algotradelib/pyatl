@@ -25,7 +25,7 @@ class TradeResult:
         How the run ended: "clean", every order of the run's filled or withdrawn. Any other ending raises.
     fills : dict of str to array, or None
         One row per fill: `time`, `symbol`, `side` ("buy" or "sell"), `order_id`, `quantity`, `price` (slippage
-        included), `commission` and `tax` (KRW). None at a broker.
+        included), `commission` and `tax`. None at a broker.
     orders : dict of str to array, or None
         One row per order the mock broker accepted: `time`, `symbol`, `side`, `order_id`, `quantity` and `status`
         ("filled" or "canceled"). None at a broker.
@@ -33,7 +33,7 @@ class TradeResult:
         How many orders were refused by the run's checks or the broker, such as a buy above the cash left, or a target
         `limit_offset` could not price. An order asked for again at the next bar counts again.
     cash : float or None
-        The account's cash at the end, KRW. At a broker, with `cash=`, the run's cash as last booked; else None.
+        The account's cash at the end. At a broker, with `cash=`, the run's cash as last booked; else None.
     positions : dict of str to float, or None
         Shares held at the end, by symbol; a symbol not held is left out. None at a broker.
     open_orders : list of dict
@@ -41,6 +41,8 @@ class TradeResult:
         `order_id`, `quantity` and `limit`.
     journal : str
         The path of the run's journal.
+    currency : str
+        The run's currency, its market's; empty where it is not known.
     """
 
     ending: str
@@ -51,6 +53,7 @@ class TradeResult:
     positions: dict[str, float] | None
     open_orders: list[dict[str, Any]]
     journal: str
+    currency: str = ""
 
 
 def trade(
@@ -74,6 +77,8 @@ def trade(
     max_position: float | str | Decimal | None = None,
     max_gross_exposure: float | str | Decimal | None = None,
     max_orders_per_minute: int | None = None,
+    market: str | None = None,
+    price_rule: str | None = None,
 ) -> TradeResult:
     """Runs `strategy` through the live trading loop, on a mock broker or at a real one.
 
@@ -105,7 +110,7 @@ def trade(
         How many periods the strategy is shown first, as history: its targets and orders on them are not sent.
     interval : str
         "1d" on the mock. At a broker, one it gives bars for, from "1m" to "4h" or "1d".
-    stamp, slippage_ticks, scale
+    stamp, slippage_ticks, scale, market, price_rule
         As for `backtest()`; the mock only.
     cash, commission, min_commission, sell_tax
         As for `backtest()` on the mock. At a broker that states no buying power `cash` is required: what a new run may
@@ -157,6 +162,7 @@ def trade(
     - With `cash=`, an order shown "accepted" may still need booking on the same journal, even when no order is open.
     """
     mock_only = {"stamp": stamp, "slippage_ticks": slippage_ticks, "scale": scale}
+    mock_only |= {"market": market, "price_rule": price_rule}
     limits = {
         "max_order_value": max_order_value,
         "max_position": max_position,
@@ -191,7 +197,7 @@ def trade(
     stamp, scale = stamp or "open", 4 if scale is None else scale
     series = [_series(symbol, frame, interval, stamp, scale) for symbol, frame in data.items()]
     costs = (value or 0 for value in (commission, min_commission, sell_tax, slippage_ticks))
-    settings = _settings(100_000_000 if cash is None else cash, *costs)
+    settings = _settings("us" if market is None else market, price_rule, cash, *costs)
     return TradeResult(**_live.trade(strategy, series, settings, warmup, path, exact["limit_offset"]), journal=path)
 
 

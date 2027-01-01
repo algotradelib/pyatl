@@ -22,7 +22,8 @@ class BacktestResult:
     a table). Times are ns since the epoch (UTC). `halted` says why the replay stopped early, if it did; the
     figures then cover only what ran. Figures are NaN where the library has none. A result saved before a field
     existed loads with that field's default: None for a count or flag it did not report, True for the four constant
-    cautions (they held for every replay), NaN for `periods_per_year`; it keeps the `annualized_sharpe` it saved.
+    cautions (they held for every replay), NaN for `periods_per_year`, "KRW" for `currency`; it keeps the
+    `annualized_sharpe` it saved.
 
     Attributes
     ----------
@@ -31,7 +32,7 @@ class BacktestResult:
     fills : dict of str to array
         One row per fill: `time`, `symbol`, `side` ("buy" or "sell"), `order_id` (the id the replay gave the
         order that filled; each replay numbers its own), `tag` (the order's tag, "pyatl"), `quantity`, `price`
-        (slippage included), `commission`, `tax` (sale tax, KRW) and `slippage` (the price per share given up to
+        (slippage included), `commission`, `tax` (sale tax) and `slippage` (the price per share given up to
         slippage, already in `price`).
     equity : dict of str to array
         The equity curve: `time`, `equity`, and `period_return`, the library's return since the previous point
@@ -53,7 +54,7 @@ class BacktestResult:
     turnover : float
         Everything traded (buys and sells, quantity x price) divided by the opening equity, over the whole run.
     commission_paid, tax_paid, slippage_paid : float
-        Costs over the run, KRW; NaN where the library cannot state a total.
+        Costs over the run; NaN where the library cannot state a total.
     rejected : dict of str to list
         Targets the runner could not turn into an order: `symbol` and `reason` (the library's name).
     refused : dict of str to list or array
@@ -71,7 +72,7 @@ class BacktestResult:
         return computed between two exported points would span the missing bar. Check it is 0 before
         computing measures from `equity` per period.
     lowest_cash : float
-        The lowest cash (KRW) an execution left, if an execution took cash below zero; NaN otherwise, which
+        The lowest cash an execution left, if an execution took cash below zero; NaN otherwise, which
         includes a run that started below zero and executed nothing. Short sale proceeds count as cash, so
         leverage through shorts does not show here (see `shorts`).
     aborted : int
@@ -121,6 +122,8 @@ class BacktestResult:
         for a week of daily bars and about 2.35 times for one day of 1m bars); give `periods_per_year` to set it.
         A counted rate is that of intervals between points, not of the returns that enter `sharpe`: the point
         after an unvalued bar carries no return, and a stretch of unvalued bars lowers the count.
+    currency : str
+        The currency of every amount, the market's.
     """
 
     bars: int
@@ -150,7 +153,7 @@ class BacktestResult:
     market_price_rule: str
     market_fills_by_rule: int
     # Fields added after the first release default, so older callers and saved results still load: unknown counts
-    # and flags as None, the constants as the True they always were, the count as NaN.
+    # and flags as None, the constants as the True they always were, the count as NaN, the currency as KRW.
     expired_day_orders: int | None = None
     multiple_instruments: bool | None = None
     cost_totals_incomplete: bool | None = None
@@ -159,6 +162,7 @@ class BacktestResult:
     sellable_is_whole_holding: bool = True
     buying_power_is_ledger_cash: bool = True
     periods_per_year: float = math.nan
+    currency: str = "KRW"
 
 
 class Replay:
@@ -182,16 +186,16 @@ class Replay:
         or "1mo".
     stamp : str
         "open" if a bar's time is its period's start, "close" if its end.
-    cash : int, str or Decimal
-        Starting cash, KRW.
+    cash : int, str or Decimal, optional
+        Starting cash. None: 100,000, or 100,000,000 on a market in KRW.
     commission : float, str or Decimal
         Commission rate on every fill (0.00015 is 0.015 %).
     min_commission : int, str or Decimal
-        Minimum commission per fill, KRW.
+        Minimum commission per fill.
     sell_tax : float, str or Decimal
         Securities transaction tax rate on sales.
     slippage_ticks : int
-        Price ticks against the order on each fill.
+        Price ticks against the order on each fill; they do nothing where the market has none (see `price_rule`).
     scale : int
         Decimal places kept when prices and volumes are converted to exact decimals.
     shorts : bool
@@ -214,6 +218,13 @@ class Replay:
     periods_per_year : float, optional
         The periods in a year that `annualized_sharpe` uses. None (the default) counts them from the equity
         curve; see `BacktestResult.periods_per_year`. Must be finite and above 0.
+    market : str
+        The market of every symbol: "us" (USD, the default), "kr" (KRX stocks in KRW), "crypto" (KRW) or "crypto-usdt"
+        (USDT). It decides the currency, the trading session, the default cash and the prices an order may have:
+        KRX's ticks on "kr", any price on the others. Quantities are whole numbers on each.
+    price_rule : str, optional
+        "us-equity" puts "us" on the US equity grid: $0.01 from $1, $0.0001 below. Limits are rounded onto it, and
+        `slippage_ticks` steps on it. None: the market's own.
 
     Attributes
     ----------
@@ -235,7 +246,7 @@ class Replay:
         *,
         interval: str = "1d",
         stamp: str = "open",
-        cash: int | str | Decimal = 100_000_000,
+        cash: int | str | Decimal | None = None,
         commission: float | str | Decimal = 0,
         min_commission: int | str | Decimal = 0,
         sell_tax: float | str | Decimal = 0,
@@ -244,12 +255,14 @@ class Replay:
         shorts: bool = False,
         fill: str = "next-open",
         periods_per_year: float | None = None,
+        market: str = "us",
+        price_rule: str | None = None,
     ) -> None:
         symbols = list(symbols)
         for symbol in symbols:
             if not isinstance(symbol, str):
                 raise TypeError(f"a symbol is a str (keeping leading zeros, '005930'), not {type(symbol).__name__}")
-        settings = _settings(cash, commission, min_commission, sell_tax, slippage_ticks)
+        settings = _settings(market, price_rule, cash, commission, min_commission, sell_tax, slippage_ticks)
         settings.shorts = shorts
         settings.fill = fill
         if periods_per_year is not None:
@@ -346,7 +359,7 @@ def backtest(
     *,
     interval: str = "1d",
     stamp: str = "open",
-    cash: int | str | Decimal = 100_000_000,
+    cash: int | str | Decimal | None = None,
     commission: float | str | Decimal = 0,
     min_commission: int | str | Decimal = 0,
     sell_tax: float | str | Decimal = 0,
@@ -355,6 +368,8 @@ def backtest(
     shorts: bool = False,
     fill: str = "next-open",
     periods_per_year: float | None = None,
+    market: str = "us",
+    price_rule: str | None = None,
 ) -> BacktestResult:
     """Replays `data` through `strategy` and returns the result.
 
@@ -374,16 +389,16 @@ def backtest(
         or "1mo".
     stamp : str
         "open" if a bar's time is its period's start, "close" if its end.
-    cash : int, str or Decimal
-        Starting cash, KRW.
+    cash : int, str or Decimal, optional
+        Starting cash. None: 100,000, or 100,000,000 on a market in KRW.
     commission : float, str or Decimal
         Commission rate on every fill (0.00015 is 0.015 %).
     min_commission : int, str or Decimal
-        Minimum commission per fill, KRW.
+        Minimum commission per fill.
     sell_tax : float, str or Decimal
         Securities transaction tax rate on sales.
     slippage_ticks : int
-        Price ticks against the order on each fill.
+        Price ticks against the order on each fill; they do nothing where the market has none (see `price_rule`).
     scale : int
         Decimal places kept when prices and volumes are converted to exact decimals.
     shorts : bool
@@ -406,6 +421,13 @@ def backtest(
     periods_per_year : float, optional
         The periods in a year that `annualized_sharpe` uses. None (the default) counts them from the equity
         curve; see `BacktestResult.periods_per_year`. Must be finite and above 0.
+    market : str
+        The market of every symbol: "us" (USD, the default), "kr" (KRX stocks in KRW), "crypto" (KRW) or "crypto-usdt"
+        (USDT). It decides the currency, the trading session, the default cash and the prices an order may have:
+        KRX's ticks on "kr", any price on the others. Quantities are whole numbers on each.
+    price_rule : str, optional
+        "us-equity" puts "us" on the US equity grid: $0.01 from $1, $0.0001 below. Limits are rounded onto it, and
+        `slippage_ticks` steps on it. None: the market's own.
 
     Returns
     -------
@@ -428,14 +450,25 @@ def backtest(
         shorts=shorts,
         fill=fill,
         periods_per_year=periods_per_year,
+        market=market,
+        price_rule=price_rule,
     )
     replay.feed(data)
     return replay.finish()
 
 
-def _settings(cash: Any, commission: Any, min_commission: Any, sell_tax: Any, slippage_ticks: int) -> _core.Settings:
+def _settings(
+    market: str,
+    price_rule: str | None,
+    cash: Any,
+    commission: Any,
+    min_commission: Any,
+    sell_tax: Any,
+    slippage_ticks: int,
+) -> _core.Settings:
     settings = _core.Settings()
-    settings.cash = _decimal(cash)
+    settings.market, settings.price_rule = market, price_rule
+    settings.cash = None if cash is None else _decimal(cash)
     settings.commission = _decimal(commission)
     settings.min_commission = _decimal(min_commission)
     settings.sell_tax = _decimal(sell_tax)

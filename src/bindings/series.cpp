@@ -1,6 +1,6 @@
 #include "bindings.hpp"
 
-#include <pyatl/series.hpp>
+#include <pyatl/package.hpp>
 
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
@@ -34,7 +34,7 @@ Series make_series(
   for (std::size_t i = 0; i < n; ++i) {
     series.bars.push_back(bar_of(time(i), open(i), high(i), low(i), close(i), volume(i), s, i));
   }
-  order_series(series);
+  order_series(series, Package::first_row);
   return series;
 }
 
@@ -53,6 +53,8 @@ void pyatl::bind_series(nb::module_& m) {
 
   nb::class_<Settings>(m, "Settings")
     .def(nb::init<>())
+    .def_rw("market", &Settings::market)
+    .def_rw("price_rule", &Settings::price_rule)
     .def_rw("cash", &Settings::cash)
     .def_rw("commission", &Settings::commission)
     .def_rw("min_commission", &Settings::min_commission)

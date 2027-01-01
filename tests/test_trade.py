@@ -86,7 +86,7 @@ def reference(tmp_path_factory):
 def test_fills_equal_a_cpp_run_of_the_same_rule(reference, tmp_path, strategy, mode):
     rng = np.random.default_rng(3)
     data = {s: frame(np.round(50_000 + np.cumsum(rng.normal(0, 400, 60)), -2)) for s in ("005930", "000660")}
-    costs = {"commission": 0.00015, "sell_tax": 0.002, "slippage_ticks": 1}
+    costs = {"commission": 0.00015, "sell_tax": 0.002, "slippage_ticks": 1, "market": "kr"}
     if mode == "backtest":
         result = pyatl.backtest(strategy(), data, **costs)
     else:

@@ -450,7 +450,8 @@ TradeResult run_steps(
   for (const auto& id : settings.universe_) {
     ids.emplace(id.symbol_, id);
   }
-  Handlers handlers(strategy, ids, settings.currency_);
+  Handlers handlers(strategy, std::move(ids), settings.currency_);
+  handlers.check();
   atl::runner::StopSource stop;
   Failure failure(stop, true);
   auto clock = clock_of(failure);
@@ -522,6 +523,7 @@ TradeResult run_steps(
   out.ending = std::move(ended.ending);
   out.refused = ended.refused;
   out.cash = ended.cash;
+  out.currency = settings.currency_.str();
   out.open_orders = on_symbols(); // the run's own are gone
   return out;
 }

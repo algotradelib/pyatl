@@ -233,7 +233,7 @@ def test_a_target_is_priced_off_its_last_close(tmp_path):
         def on_bar(self, ctx, bar):
             ctx.target(A, 10)
 
-    result = pyatl.trade(Target(), {A: frame}, journal=tmp_path / "run.jsonl", warmup=2, limit_offset=0.01)
+    result = pyatl.trade(Target(), {A: frame}, journal=tmp_path / "run.jsonl", warmup=2, limit_offset=0.01, market="kr")
     lines = [json.loads(line) for line in (tmp_path / "run.jsonl").read_text().splitlines()[1:]]
     assert {(line["type"], float(line["price"])) for line in lines if line["action"] == "place"} == {("LIMIT", 10100)}
     assert (result.refused, result.positions) == (1, {A: 10})

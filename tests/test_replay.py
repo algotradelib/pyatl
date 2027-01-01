@@ -129,7 +129,7 @@ def test_next_close_on_a_weekly_bar_halts_a_replay():
     weekly = frame([100, 110, 120, 130], freq="W-MON")
     weekly["open"] = weekly["close"] - 5
     weekly["low"] = weekly["open"]
-    replay = pyatl.Replay(Rebalance(), ["005930"], interval="1w", fill="next-close")
+    replay = pyatl.Replay(Rebalance(), ["005930"], interval="1w", fill="next-close", market="kr")
     replay.feed({"005930": weekly})
     result = replay.finish()
     assert result.halted is not None and "'next-close'" in result.halted and "weekly" in result.halted

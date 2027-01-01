@@ -33,7 +33,7 @@ class TargetAt:
 
 def test_a_target_fills_at_the_next_bar_open():
     data = {"005930": frame([100, 110, 120, 130, 140, 150, 160])}
-    result = pyatl.backtest(TargetAt(on=0, off=3), data)
+    result = pyatl.backtest(TargetAt(on=0, off=3), data, market="kr")
     assert result.bars == 7
     assert list(result.fills["side"]) == ["buy", "sell"]
     assert list(result.fills["quantity"]) == [10, 10]
@@ -47,7 +47,7 @@ def test_a_target_fills_at_the_next_bar_open():
 
 def test_costs_are_charged():
     data = {"005930": frame([100, 100, 100, 100])}
-    result = pyatl.backtest(TargetAt(on=0, off=1, quantity=1000), data, commission=0.001, sell_tax=0.002)
+    result = pyatl.backtest(TargetAt(on=0, off=1, quantity=1000), data, commission=0.001, sell_tax=0.002, market="kr")
     # 0.1 % on each 100,000 fill, 0.2 % tax on the sale
     assert float(result.closing_equity) == pytest.approx(100_000_000 - 100 - 100 - 200)
 
@@ -77,7 +77,7 @@ def test_position_and_cash_follow_the_fills():
             super().on_bar(ctx, bar)
 
     strategy = Watch()
-    pyatl.backtest(strategy, {"005930": frame([100, 110, 120])})
+    pyatl.backtest(strategy, {"005930": frame([100, 110, 120])}, market="kr")
     assert strategy.positions == [0, 10, 10]
     assert strategy.cash[0] == 100_000_000
     assert strategy.cash[1] == 100_000_000 - 10 * 110
@@ -140,7 +140,7 @@ def test_a_refused_buy_or_sell_leaves_nothing_behind():
                 with pytest.raises(ValueError, match="both a target and a buy or sell"):
                     ctx.target("005930", 0)
 
-    result = pyatl.backtest(Refused(), {"005930": frame([100, 110, 120])})
+    result = pyatl.backtest(Refused(), {"005930": frame([100, 110, 120])}, market="kr")
     assert list(result.fills["quantity"]) == [3, 1]
     assert result.refused["symbol"] == [] and result.rejected["symbol"] == []
 
@@ -217,10 +217,46 @@ def test_sale_tax_is_reported_per_fill_and_in_total():
 
 def test_slippage_is_per_share_one_tick_and_already_in_the_price():
     # 12,000 KRW sits inside KRX's 10 KRW tick band (5,000 to 20,000), away from a band edge.
-    result = pyatl.backtest(TargetAt(on=0, off=1, quantity=100), {"005930": bars([12000] * 4)}, slippage_ticks=1)
+    result = pyatl.backtest(
+        TargetAt(on=0, off=1, quantity=100), {"005930": bars([12000] * 4)}, slippage_ticks=1, market="kr"
+    )
     assert list(result.fills["price"]) == [12010, 11990]
     assert list(result.fills["slippage"]) == [10, 10]
     assert result.slippage_paid == pytest.approx(10 * 100 * 2)
+
+
+@pytest.mark.parametrize(
+    ("given", "price", "slippage", "currency", "cash"),
+    [
+        ({}, 99.99, 0, "USD", "100000"),
+        ({"price_rule": "us-equity"}, 99.99, 0.01, "USD", "100000"),
+        ({"market": "kr"}, 99, 1, "KRW", "100000000"),
+    ],
+)
+def test_the_market_decides_prices_cash_and_currency(given, price, slippage, currency, cash):
+    class Once:
+        seen = 0
+
+        def on_bar(self, ctx, bar):
+            self.seen += 1
+            if self.seen == 1:
+                ctx.buy(bar.symbol, 1, limit=99.99)
+            elif self.seen == 2:
+                ctx.sell(bar.symbol, 1)
+
+    data = {"SPY": bars([100, 100, 100], [100, 90, 100])}
+    result = pyatl.backtest(Once(), data, slippage_ticks=1, **given)
+    assert list(result.fills["price"]) == [price, 100 - slippage]
+    assert (result.currency, result.opening_equity) == (currency, cash)
+
+
+@pytest.mark.parametrize(
+    ("given", "message"),
+    [({"market": "jp"}, "unknown market 'jp'"), ({"market": "kr", "price_rule": "us-equity"}, "for market 'us'")],
+)
+def test_an_unknown_market_or_rule_is_refused(given, message):
+    with pytest.raises(ValueError, match=message):
+        pyatl.backtest(TargetAt(0, 1), {"SPY": frame([1])}, **given)
 
 
 def test_commission_paid_is_the_sum_of_the_fills():
@@ -400,7 +436,7 @@ def test_next_close_fills_at_the_next_bars_close():
 def test_next_close_on_a_weekly_bar_halts_without_a_fill():
     weekly = bars(OPENS, CLOSES)
     weekly.index = pd.date_range("2024-01-01", periods=4, freq="W-MON")
-    result = pyatl.backtest(TargetAt(on=0, off=2), {"005930": weekly}, interval="1w", fill="next-close")
+    result = pyatl.backtest(TargetAt(on=0, off=2), {"005930": weekly}, interval="1w", fill="next-close", market="kr")
     assert result.halted is not None and "'next-close'" in result.halted and "weekly" in result.halted
     assert len(result.fills["price"]) == 0
     assert result.market_fills_by_rule == 0
@@ -443,7 +479,7 @@ def test_an_unvalued_bar_is_counted_and_has_no_equity_point():
 
 def test_sortino_and_turnover_come_from_the_library():
     closes = [12000, 12500, 11800, 12300, 11900, 12600]
-    result = pyatl.backtest(TargetAt(on=0, off=4, quantity=100), {"005930": bars(closes)})
+    result = pyatl.backtest(TargetAt(on=0, off=4, quantity=100), {"005930": bars(closes)}, market="kr")
     assert math.isfinite(result.sortino)
     assert result.turnover > 0
     assert result.gaps == 0 and result.unvalued_bars == 0 and math.isnan(result.lowest_cash)
@@ -473,6 +509,7 @@ def test_costs_are_reported_even_with_no_equity_point():
         scale=0,
         commission="0.001",
         slippage_ticks=1,
+        market="kr",
     )
     assert len(result.equity["equity"]) == 0 and result.unvalued_bars == 1
     assert len(result.fills["time"]) == 1

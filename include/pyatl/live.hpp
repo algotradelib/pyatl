@@ -1,8 +1,6 @@
 #pragma once
 
 #include <pyatl/adapters.hpp>
-#include <pyatl/fills.hpp>
-#include <pyatl/series.hpp>
 
 #include <algotradelib/live>
 #include <algotradelib/mock>
@@ -27,8 +25,6 @@
 #include <vector>
 
 namespace pyatl {
-
-namespace nb = nanobind;
 
 /** How far each wait moves the mock market, and how often the loop reads it. */
 inline constexpr std::chrono::minutes MARKET_STEP{15};
@@ -66,6 +62,7 @@ struct TradeResult {
   std::vector<double> order_quantity, fill_quantity, fill_price, fill_commission, fill_tax;
   std::size_t refused{0};
   std::optional<double> cash; // a broker's only with a run budget
+  std::string currency;
   std::vector<std::pair<std::string, double>> positions;
   std::vector<OpenOrder> open_orders;
 };
@@ -218,13 +215,11 @@ struct DeferredContext {
   auto now() const {
     return ctx.now();
   }
-};
 
-/** @brief The reference data of a live run's instrument; a broker's grid can differ from pyatl's. */
-template <class Ctx>
-const atl::Instrument* broker_instrument(const DeferredContext<Ctx>& deferred, const atl::InstrumentId& id) {
-  return deferred.ctx.find_instrument(id);
-}
+  const atl::Instrument* find_instrument(const atl::InstrumentId& id) const {
+    return ctx.find_instrument(id);
+  }
+};
 
 /** `Adapter` in a live run: takes the GIL for each call, and calls nothing once the run has failed. */
 template <class Adapter>
@@ -415,7 +410,9 @@ inline TradeResult trade_result_of(const atl::mock::Market& market, std::string 
     out.fill_commission.push_back(to_double(fill.commission_->amount_));
     out.fill_tax.push_back(to_double(fill.tax_->amount_));
   }
-  out.cash = to_double(market.cash().amount_);
+  const auto cash = market.cash();
+  out.cash = to_double(cash.amount_);
+  out.currency = cash.currency_.str();
   const auto holdings = market.holdings();
   if (!holdings) {
     throw std::runtime_error("the final positions could not be read: " + holdings.error().message_);
@@ -564,22 +561,23 @@ inline TradeResult trade(
   const std::filesystem::path& journal_path, const std::optional<std::string>& limit_offset
 ) {
   TargetPricing pricing(limit_offset);
+  const auto currency = currency_of(settings);
   std::unordered_map<std::string, atl::InstrumentId> ids;
   std::vector<atl::BarSeries> bars;
   std::vector<atl::Instrument> instruments;
   std::vector<TimePoint> ends;
   atl::live::RunSettings run;
   for (const auto& series : data) {
-    const auto id = market::instrument_of(series.symbol);
+    instruments.push_back(instrument_of(settings, series.symbol));
+    const auto& id = instruments.back().id_;
     ids.emplace(series.symbol, id);
     run.universe_.push_back(id);
-    instruments.push_back(market::reference_of(series.symbol));
     ends.insert(ends.end(), series.ends.begin(), series.ends.end());
     atl::BarSeries listed;
     listed.instrument_ = id;
     listed.interval_ = series.interval;
     listed.stamp_ = series.stamp;
-    listed.currency_ = market::currency();
+    listed.currency_ = currency;
     listed.bars_ = series.bars;
     bars.push_back(std::move(listed));
   }
@@ -591,11 +589,13 @@ inline TradeResult trade(
     );
   }
 
-  Handlers handlers(strategy, ids, market::currency());
+  Handlers handlers(strategy, std::move(ids), currency);
+  handlers.check();
   atl::mock::MarketSettings market_settings;
-  market_settings.cash_ = atl::Money{atl::Decimal64::parse(settings.cash), market::currency()};
+  market_settings.cash_ = atl::Money{cash_of(settings), currency};
   market_settings.start_ = ends[static_cast<std::size_t>(warmup)];
   market_settings.fills_ = fill_model_of(settings);
+  market_settings.session_ = session_of(settings);
   atl::mock::Market mock(std::move(bars), market_settings, std::move(instruments));
   atl::BlockingSession<atl::mock::MockClient> session(
     std::make_shared<atl::mock::MockClient>(mock), atl::mock::MockAccount{}
@@ -609,8 +609,9 @@ inline TradeResult trade(
   run.schedule_.working_orders_ = MARKET_STEP;
   run.schedule_.buying_power_ = MARKET_STEP;
   run.bar_count_ = warmup + 1;
-  run.country_ = market::country;
-  run.currency_ = market::currency();
+  run.window_ = market_settings.session_;
+  run.country_ = market_of(settings).market_.country_;
+  run.currency_ = currency;
 
   // Opened first, so the check is made under the journal's own lock.
   atl::runner::FileJournal journal(journal_path, "mock:pyatl");

@@ -19,6 +19,7 @@ inline nb::dict to_dict(TradeResult r) {
   d["ending"] = r.ending;
   d["refused"] = r.refused;
   d["fills"] = d["orders"] = d["positions"] = nb::none();
+  d["currency"] = r.currency;
   d["cash"] = nb::cast(r.cash);
   if (r.market_read) {
     nb::dict fills;

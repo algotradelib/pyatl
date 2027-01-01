@@ -76,6 +76,7 @@ nb::dict to_dict(Result r) {
   d["sellable_is_whole_holding"] = r.sellable_is_whole_holding;
   d["buying_power_is_ledger_cash"] = r.buying_power_is_ledger_cash;
   d["periods_per_year"] = r.periods_per_year;
+  d["currency"] = r.currency;
   return d;
 }
 
@@ -118,7 +119,7 @@ int replay_traverse(PyObject* self, visitproc visit, void* arg) {
   if (!nb::inst_ready(self)) {
     return 0;
   }
-  return nb::inst_ptr<Replay>(self)->traverse([&](PyObject* object) {
+  return traverse(*nb::inst_ptr<Replay>(self), [&](PyObject* object) {
     Py_VISIT(object);
     return 0;
   });
@@ -142,10 +143,7 @@ PyType_Slot replay_slots[] = {
 
 void pyatl::bind_backtest(nb::module_& m) {
   nb::class_<Replay>(m, "Replay", nb::type_slots(replay_slots))
-    .def(
-      nb::init<nb::handle, const std::vector<std::string>&, const Settings&, const std::string&, const std::string&>(),
-      "strategy"_a, "symbols"_a, "settings"_a, "interval"_a, "stamp"_a
-    )
+    .def("__init__", &make_replay, "strategy"_a, "symbols"_a, "settings"_a, "interval"_a, "stamp"_a)
     .def_prop_ro("symbols", &Replay::symbols)
     .def("feed_series", &Replay::feed_series, "series"_a)
     .def("feed_bars", &feed_bars, "symbol"_a, "time"_a, "open"_a, "high"_a, "low"_a, "close"_a, "volume"_a, "scale"_a)
