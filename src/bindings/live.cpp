@@ -11,6 +11,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -26,7 +27,9 @@ NB_MODULE(_live, m) {
       nb::handle strategy, const std::vector<pyatl::Series>& series, const pyatl::Settings& settings, int warmup,
       const std::string& journal, const std::optional<std::string>& limit_offset
     ) {
-      return pyatl::to_dict(pyatl::trade(strategy, series, settings, warmup, journal, limit_offset));
+      return pyatl::to_dict(
+        pyatl::trade(strategy, series, settings, warmup, std::filesystem::u8path(journal), limit_offset)
+      );
     },
     "strategy"_a, "series"_a, "settings"_a, "warmup"_a, "journal"_a, "limit_offset"_a.none()
   );

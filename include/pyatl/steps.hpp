@@ -39,13 +39,14 @@ struct RunFacts {
 
 /** @brief What `trade()` is given for a broker; amounts are exact decimal text. */
 struct BrokerRun {
-  std::string broker, interval, journal;
+  std::string broker, interval;
+  std::filesystem::path journal;
   std::optional<std::string> env;
   std::vector<std::string> symbols;
   int warmup{0};
   std::map<std::string, std::string> amounts; // such as "cash"; none given, none here
   std::optional<std::size_t> max_orders_per_minute;
-  std::string lock_folder; // empty: `pyatl::lock_folder()`
+  std::filesystem::path lock_folder; // empty: `pyatl::lock_folder()`
 
   std::optional<std::string> amount(const char* name) const {
     const auto found = amounts.find(name);
@@ -131,16 +132,16 @@ inline std::filesystem::path lock_folder() {
 
 /** @brief The lock folder a run asked for, else `lock_folder()`. */
 inline std::filesystem::path lock_folder_of(const BrokerRun& asked) {
-  return asked.lock_folder.empty() ? lock_folder() : std::filesystem::path(asked.lock_folder);
+  return asked.lock_folder.empty() ? lock_folder() : asked.lock_folder;
 }
 
 /** @brief Held by one run at a time; the file stays. @throws std::runtime_error at once if another run holds it. */
 class RunLock {
 public:
   RunLock(const std::filesystem::path& folder, const std::string& name)
-  : lock_((folder.lexically_normal() / (name + ".lock")).string()) {
+  : lock_(folder.lexically_normal() / (name + ".lock")) {
     if (const int error = atl::network::make_private_folders(folder)) {
-      throw std::runtime_error("the folder " + folder.string() + " could not be made: " + std::strerror(error));
+      throw std::runtime_error("the folder " + atl::path_text(folder) + " could not be made: " + std::strerror(error));
     }
     const auto never = [] {
       return false;
@@ -150,11 +151,11 @@ public:
       throw std::runtime_error("another pyatl run trades at " + name);
     }
     if (taken == Lock::Outcome::NOT_SINGLE) {
-      throw std::runtime_error("the lock " + lock_.path() + " is not a regular file with one name");
+      throw std::runtime_error("the lock " + atl::path_text(lock_.path()) + " is not a regular file with one name");
     }
     if (taken != Lock::Outcome::HELD) {
       throw std::runtime_error(
-        "the lock " + lock_.path() + " could not be taken: " + std::strerror(lock_.error_number())
+        "the lock " + atl::path_text(lock_.path()) + " could not be taken: " + std::strerror(lock_.error_number())
       );
     }
   }
@@ -435,10 +436,10 @@ auto read_at_start(const std::string& what, Ask ask, atl::live::StartBudget& bud
  */
 template <class Session, class Market, class ClockOf>
 TradeResult run_steps(
-  nb::handle strategy, Session& session, Market& market, const std::string& journal_path, const std::string& scope,
-  atl::live::RunSettings settings, int warmup, RunFacts facts, const std::optional<std::string>& limit_offset,
-  ClockOf clock_of, atl::live::StartBudget& budget, atl::live::StartBudget& market_budget,
-  const std::function<bool()>& phase_note = {}
+  nb::handle strategy, Session& session, Market& market, const std::filesystem::path& journal_path,
+  const std::string& scope, atl::live::RunSettings settings, int warmup, RunFacts facts,
+  const std::optional<std::string>& limit_offset, ClockOf clock_of, atl::live::StartBudget& budget,
+  atl::live::StartBudget& market_budget, const std::function<bool()>& phase_note = {}
 ) {
   if (warmup < 0) {
     throw std::invalid_argument("warmup is 0 or more");
@@ -513,7 +514,7 @@ TradeResult run_steps(
         text += "; resting: " + order.side + " " + order.quantity.str() + " " + order.symbol + " (order id " +
           order.order_id + ")";
       }
-      return text + " (journal: " + journal_path + ")";
+      return text + " (journal: " + atl::path_text(journal_path) + ")";
     },
     phase_note
   );

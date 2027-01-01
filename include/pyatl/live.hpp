@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -560,7 +561,7 @@ LiveEnd trade_live(
 /** Trades daily bars on a new mock market until they end. Call it with the GIL held; the run releases it. */
 inline TradeResult trade(
   nb::handle strategy, const std::vector<Series>& data, const Settings& settings, int warmup,
-  const std::string& journal_path, const std::optional<std::string>& limit_offset
+  const std::filesystem::path& journal_path, const std::optional<std::string>& limit_offset
 ) {
   TargetPricing pricing(limit_offset);
   std::unordered_map<std::string, atl::InstrumentId> ids;
@@ -618,7 +619,9 @@ inline TradeResult trade(
   }
   const auto& held = journal.replay();
   if (!held.entries_.empty() || !held.intact() || !journal.repaired().empty()) {
-    throw std::invalid_argument("the journal at " + journal_path + " already holds a run; a mock run starts a new one");
+    throw std::invalid_argument(
+      "the journal at " + atl::path_text(journal_path) + " already holds a run; a mock run starts a new one"
+    );
   }
 
   atl::runner::StopSource stop;
@@ -634,7 +637,7 @@ inline TradeResult trade(
     },
     "the mock run",
     [&journal_path] {
-      return " (journal: " + journal_path + ")";
+      return " (journal: " + atl::path_text(journal_path) + ")";
     }
   );
   return trade_result_of(mock, std::move(ended.ending), ended.refused);

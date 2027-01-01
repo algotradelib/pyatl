@@ -717,7 +717,9 @@ TradeResult trade_python_as(
     throw std::runtime_error("OpenSSL could not compute the journal's digest");
   }
   Session session(client, atl::adapter::BasicAccount{});
-  PySys_FormatStderr("pyatl: trading at %s (%s), journal %s\n", name.c_str(), env.c_str(), asked.journal.c_str());
+  PySys_FormatStderr(
+    "pyatl: trading at %s (%s), journal %s\n", name.c_str(), env.c_str(), atl::path_text(asked.journal).c_str()
+  );
   atl::live::StartBudget budget;
   const auto steps = [&](auto& market_data, const std::function<bool()>& phase_note) {
     return run_steps(

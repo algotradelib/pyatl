@@ -239,7 +239,7 @@ TradeResult trade_at(nb::handle strategy, const BrokerRun& asked) {
   sessions.bind(account.selector_, run.universe_);
   PySys_FormatStderr(
     "pyatl: trading at %s (%s), login %s, journal %s\n", asked.broker.c_str(), env.c_str(), login.origin.c_str(),
-    asked.journal.c_str()
+    atl::path_text(asked.journal).c_str()
   );
   return run_steps(
     strategy, sessions.trading(), sessions.market(), asked.journal,

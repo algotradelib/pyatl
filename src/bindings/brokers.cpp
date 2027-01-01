@@ -14,6 +14,8 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <filesystem>
+#include <string>
 #include <utility>
 
 namespace nb = nanobind;
@@ -25,13 +27,20 @@ NB_MODULE(_brokers, m) {
     .def(nb::init<>())
     .def_rw("broker", &pyatl::BrokerRun::broker)
     .def_rw("interval", &pyatl::BrokerRun::interval)
-    .def_rw("journal", &pyatl::BrokerRun::journal)
+    .def_prop_rw(
+      "journal", nullptr,
+      [](pyatl::BrokerRun& asked, const std::string& text) {
+        asked.journal = std::filesystem::u8path(text);
+      }
+    )
     .def_rw("env", &pyatl::BrokerRun::env)
     .def_rw("symbols", &pyatl::BrokerRun::symbols)
     .def_rw("warmup", &pyatl::BrokerRun::warmup)
     .def_rw("amounts", &pyatl::BrokerRun::amounts)
     .def_rw("max_orders_per_minute", &pyatl::BrokerRun::max_orders_per_minute)
-    .def_rw("lock_folder", &pyatl::BrokerRun::lock_folder);
+    .def_prop_rw("lock_folder", nullptr, [](pyatl::BrokerRun& asked, const std::string& text) {
+      asked.lock_folder = std::filesystem::u8path(text);
+    });
   m.def(
     "trade",
     [](nb::handle strategy, const pyatl::BrokerRun& asked) {
