@@ -432,8 +432,8 @@ protected:
   static atl::BrokerError refusal(nb::handle refused) {
     atl::BrokerError error;
     error.category_ = atl::ErrorCategory::INVALID_ARGUMENT;
-    error.broker_code_ = nb::cast<std::string>(nb::str(refused.attr("code")));
-    error.message_ = nb::cast<std::string>(nb::str(refused.attr("message")));
+    error.broker_code_ = nb::cast<std::string>(refused.attr("code"));
+    error.message_ = nb::cast<std::string>(refused.attr("message"));
     if (const nb::object wait = refused.attr("retry_after"); !wait.is_none()) {
       const auto seconds = nb::cast<double>(wait);
       if (!(seconds >= 0 && seconds <= 86400)) {
