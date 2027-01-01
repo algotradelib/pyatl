@@ -43,7 +43,7 @@ def stored(monkeypatch, tmp_path):
 
     def run():  # the runs' lock in this test's folder, not the user's
         asked = _brokers.BrokerRun()
-        asked.lock_folder = str(tmp_path / "locks/pyatl")
+        asked.lock_folder = str(tmp_path / "잠금/pyatl")
         return asked
 
     monkeypatch.setattr(pyatl._trade, "_broker_module", lambda: SimpleNamespace(BrokerRun=run, trade=_brokers.trade))
@@ -317,20 +317,22 @@ def test_one_run_at_a_time_takes_any_journal(stored, tmp_path):
     stored.update({"kis/demo": KIS_DEMO, "kis/real": KIS_REAL})
     with pytest.raises(ValueError, match="journal"):
         start("kis", tmp_path)
+    lock = tmp_path / "잠금/pyatl/kis-demo.lock"
+    assert lock.exists()
     if sys.platform == "win32":
         return  # no fcntl and no file modes
     import fcntl
 
-    with (tmp_path / "locks/pyatl/kis-demo.lock").open() as held:
+    with lock.open() as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         for journal in (tmp_path, tmp_path / "XDG_STATE_HOME"):
             with pytest.raises(RuntimeError, match="another pyatl run trades at kis-demo"):
                 start("kis", journal)
-    assert (tmp_path / "locks").stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / "잠금").stat().st_mode & 0o777 == 0o700
 
 
 def test_the_account_is_in_the_journals_scope(stored, tmp_path):
-    journal = tmp_path / "mock.jsonl"
+    journal = tmp_path / "거래 기록.jsonl"
     close = np.full(3, 100.0)
     days = {"time": np.datetime64("2024-01-01", "ns") + np.arange(3) * np.timedelta64(1, "D")}
     days |= {"open": close, "high": close, "low": close, "close": close, "volume": close}
