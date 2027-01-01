@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import sys
 import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -156,7 +155,6 @@ def trade(
     - The run sees only listed orders, so its symbols are its alone: no order by hand, by cmdatl or in an app on them
       meanwhile. One pyatl run of a user trades at a broker and environment on a computer at a time.
     - With `cash=`, an order shown "accepted" may still need booking on the same journal, even when no order is open.
-    - Not available on Windows.
     """
     mock_only = {"stamp": stamp, "slippage_ticks": slippage_ticks, "scale": scale}
     limits = {
@@ -206,8 +204,6 @@ def _symbols(data: Any) -> list[str]:
 
 
 def _broker_module() -> Any:
-    if sys.platform == "win32":
-        raise RuntimeError("trading at a broker is not available on Windows")
     try:
         from . import _brokers  # not at the top: only a run at a broker needs OpenSSL
     except ImportError as error:

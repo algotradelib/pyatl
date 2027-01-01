@@ -11,6 +11,11 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 find_package(Python 3.12 REQUIRED COMPONENTS Interpreter Development.Module ${SKBUILD_SABI_COMPONENT})
 find_package(nanobind CONFIG REQUIRED)
 
+# Python on Windows does not search PATH for a module's DLLs, so OpenSSL is compiled in.
+if(WIN32)
+    set(OPENSSL_USE_STATIC_LIBS ON)
+endif()
+
 if(PYATL_FETCH_DEPS)
     include(cmake/deps.cmake)
 else()
@@ -28,12 +33,8 @@ nanobind_add_module(_core STABLE_ABI NB_STATIC LTO
 )
 # A module of its own: the live run has Boost.JSON compiled in, which a backtest does not need.
 nanobind_add_module(_live STABLE_ABI NB_STATIC LTO src/bindings/live.cpp)
-set(modules _core _live)
-# Trading at a broker: the library's token store and the run's lock are POSIX only.
-if(NOT WIN32)
-    nanobind_add_module(_brokers STABLE_ABI NB_STATIC LTO src/bindings/brokers.cpp)
-    list(APPEND modules _brokers)
-endif()
+nanobind_add_module(_brokers STABLE_ABI NB_STATIC LTO src/bindings/brokers.cpp)
+set(modules _core _live _brokers)
 # The library's target brings OpenSSL, Boost.JSON and (with some toolchains) OpenMP onto the link line for its broker
 # sessions; a backtest uses none of them. Linking only what is used leaves _core depending on system libraries alone,
 # so a wheel needs nothing bundled for it. MSVC already records a DLL only when its symbols are used.
