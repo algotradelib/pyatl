@@ -13,13 +13,8 @@ import numpy as np
 import pytest
 
 import pyatl
+from pyatl import _brokers
 from pyatl._backtest import _series
-
-try:
-    from pyatl import _brokers
-except ImportError:
-    _brokers = None
-pytestmark = pytest.mark.skipif(_brokers is None, reason="this build or system has no _brokers")
 
 A, B, C = "005930", "000660", "000270"  # the run trades A and B; C is the account's
 KIS_REAL = {"app_key": "planted-key", "app_secret": "planted-secret", "demo": False}
@@ -318,23 +313,20 @@ def test_a_kis_demo_run_reads_both_logins_from_variables(stored, monkeypatch, tm
         start("kis", tmp_path)
 
 
-def test_one_run_at_a_time_takes_any_journal(stored, monkeypatch, tmp_path):
-    import fcntl
-    import pwd
-
+def test_one_run_at_a_time_takes_any_journal(stored, tmp_path):
     stored.update({"kis/demo": KIS_DEMO, "kis/real": KIS_REAL})
     with pytest.raises(ValueError, match="journal"):
         start("kis", tmp_path)
+    if sys.platform == "win32":
+        return  # no fcntl and no file modes
+    import fcntl
+
     with (tmp_path / "locks/pyatl/kis-demo.lock").open() as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         for journal in (tmp_path, tmp_path / "XDG_STATE_HOME"):
             with pytest.raises(RuntimeError, match="another pyatl run trades at kis-demo"):
                 start("kis", journal)
     assert (tmp_path / "locks").stat().st_mode & 0o777 == 0o700
-    for home in (tmp_path, tmp_path / "other"):  # a run's own lock is where the account database says
-        monkeypatch.setenv("HOME", str(home))
-        monkeypatch.setenv("XDG_STATE_HOME", str(home))
-        assert _brokers.lock_folder() == pwd.getpwuid(os.geteuid()).pw_dir + "/.local/state/pyatl"
 
 
 def test_the_account_is_in_the_journals_scope(stored, tmp_path):

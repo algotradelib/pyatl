@@ -11,12 +11,7 @@ import numpy as np
 import pytest
 
 import pyatl
-
-try:
-    from pyatl import _brokers
-except ImportError:
-    _brokers = None
-pytestmark = pytest.mark.skipif(_brokers is None, reason="this build or system has no _brokers")
+from pyatl import _brokers
 
 A, B = "005930", "000660"
 OPEN = datetime(2024, 1, 2, 9, tzinfo=timezone(timedelta(hours=9)))

@@ -4,6 +4,10 @@ project(rehearsal LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# As in pyatl's own build: Python on Windows does not search PATH for a module's DLLs.
+if(WIN32)
+    set(OPENSSL_USE_STATIC_LIBS ON)
+endif()
 # First: without an installed library this stops here, and test_brokers.py skips on these words.
 find_package(algotradelib CONFIG QUIET)
 if(NOT algotradelib_FOUND)
