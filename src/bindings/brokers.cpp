@@ -47,9 +47,6 @@ NB_MODULE(_brokers, m) {
     "strategy"_a, "broker"_a, "asked"_a
   );
   m.def("names", &pyatl::broker_names);
-  m.def("lock_folder", [] {
-    return pyatl::lock_folder().string();
-  });
   m.def("login_prompts", &pyatl::login_prompts, "broker"_a, "env"_a.none());
   m.def("login_document", &pyatl::login_document, "broker"_a, "env"_a, "answers"_a);
 }
