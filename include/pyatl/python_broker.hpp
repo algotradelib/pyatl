@@ -671,7 +671,7 @@ TradeResult trade_python_as(
 ) {
   using Client = atl::adapter::BasicBroker<Operations>;
   using Session = atl::BlockingSession<Client>;
-  constexpr bool dated = atl::BrokerTraits<Client>::has_calendar;
+  static constexpr bool dated = atl::BrokerTraits<Client>::has_calendar; // static: MSVC reads it in a lambda
   const auto name = nb::cast<std::string>(broker.attr("name"));
   const auto plain = [](unsigned char letter) {
     return std::isalnum(letter) != 0 || letter == '-' || letter == '_';
