@@ -27,12 +27,12 @@ Series make_series(
   }
   const auto s = checked_scale(scale);
   Series series;
-  series.symbol = symbol;
-  series.interval = parse_interval(interval);
-  series.stamp = parse_stamp(stamp);
-  series.bars.reserve(n);
+  series.symbol_ = symbol;
+  series.interval_ = parse_interval(interval);
+  series.stamp_ = parse_stamp(stamp);
+  series.bars_.reserve(n);
   for (std::size_t i = 0; i < n; ++i) {
-    series.bars.push_back(bar_of(time(i), open(i), high(i), low(i), close(i), volume(i), s, i));
+    series.bars_.push_back(bar_of(time(i), open(i), high(i), low(i), close(i), volume(i), s, i));
   }
   order_series(series, Package::first_row);
   return series;
@@ -42,8 +42,8 @@ Series make_series(
 } // namespace pyatl
 
 void pyatl::bind_series(nb::module_& m) {
-  nb::class_<Series>(m, "Series").def_ro("symbol", &Series::symbol).def_prop_ro("size", [](const Series& s) {
-    return s.bars.size();
+  nb::class_<Series>(m, "Series").def_ro("symbol", &Series::symbol_).def_prop_ro("size", [](const Series& s) {
+    return s.bars_.size();
   });
 
   m.def(
@@ -53,14 +53,14 @@ void pyatl::bind_series(nb::module_& m) {
 
   nb::class_<Settings>(m, "Settings")
     .def(nb::init<>())
-    .def_rw("market", &Settings::market)
-    .def_rw("price_rule", &Settings::price_rule)
-    .def_rw("cash", &Settings::cash)
-    .def_rw("commission", &Settings::commission)
-    .def_rw("min_commission", &Settings::min_commission)
-    .def_rw("sell_tax", &Settings::sell_tax)
-    .def_rw("slippage_ticks", &Settings::slippage_ticks)
-    .def_rw("shorts", &Settings::shorts)
-    .def_rw("fill", &Settings::fill)
-    .def_rw("periods_per_year", &Settings::periods_per_year);
+    .def_rw("market", &Settings::market_)
+    .def_rw("price_rule", &Settings::price_rule_)
+    .def_rw("cash", &Settings::cash_)
+    .def_rw("commission", &Settings::commission_)
+    .def_rw("min_commission", &Settings::min_commission_)
+    .def_rw("sell_tax", &Settings::sell_tax_)
+    .def_rw("slippage_ticks", &Settings::slippage_ticks_)
+    .def_rw("shorts", &Settings::shorts_)
+    .def_rw("fill", &Settings::fill_)
+    .def_rw("periods_per_year", &Settings::periods_per_year_);
 }

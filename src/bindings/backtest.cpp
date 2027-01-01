@@ -19,64 +19,64 @@ using Values = nb::ndarray<const double, nb::ndim<1>, nb::c_contig, nb::device::
 
 nb::dict to_dict(Result r) {
   nb::dict fills;
-  fills["time"] = array(std::move(r.fill_time));
-  fills["symbol"] = nb::cast(r.fill_symbol);
-  fills["side"] = nb::cast(r.fill_side);
-  fills["order_id"] = nb::cast(r.fill_order_id);
-  fills["tag"] = nb::cast(r.fill_tag);
-  fills["quantity"] = array(std::move(r.fill_quantity));
-  fills["price"] = array(std::move(r.fill_price));
-  fills["commission"] = array(std::move(r.fill_commission));
-  fills["tax"] = array(std::move(r.fill_tax));
-  fills["slippage"] = array(std::move(r.fill_slippage));
+  fills["time"] = array(std::move(r.fill_time_));
+  fills["symbol"] = nb::cast(r.fill_symbol_);
+  fills["side"] = nb::cast(r.fill_side_);
+  fills["order_id"] = nb::cast(r.fill_order_id_);
+  fills["tag"] = nb::cast(r.fill_tag_);
+  fills["quantity"] = array(std::move(r.fill_quantity_));
+  fills["price"] = array(std::move(r.fill_price_));
+  fills["commission"] = array(std::move(r.fill_commission_));
+  fills["tax"] = array(std::move(r.fill_tax_));
+  fills["slippage"] = array(std::move(r.fill_slippage_));
   nb::dict rejected;
-  rejected["symbol"] = nb::cast(r.rejected_symbol);
-  rejected["reason"] = nb::cast(r.rejected_reason);
+  rejected["symbol"] = nb::cast(r.rejected_symbol_);
+  rejected["reason"] = nb::cast(r.rejected_reason_);
   nb::dict refused;
-  refused["symbol"] = nb::cast(r.refused_symbol);
-  refused["reason"] = nb::cast(r.refused_reason);
-  refused["limit"] = array(std::move(r.refused_limit));
-  refused["attempted"] = array(std::move(r.refused_attempted));
+  refused["symbol"] = nb::cast(r.refused_symbol_);
+  refused["reason"] = nb::cast(r.refused_reason_);
+  refused["limit"] = array(std::move(r.refused_limit_));
+  refused["attempted"] = array(std::move(r.refused_attempted_));
   nb::dict equity;
-  equity["time"] = array(std::move(r.equity_time));
-  equity["equity"] = array(std::move(r.equity));
-  equity["period_return"] = array(std::move(r.period_return));
+  equity["time"] = array(std::move(r.equity_time_));
+  equity["equity"] = array(std::move(r.equity_));
+  equity["period_return"] = array(std::move(r.period_return_));
   nb::dict d;
-  d["bars"] = r.bars;
+  d["bars"] = r.bars_;
   d["fills"] = fills;
   d["equity"] = equity;
-  d["opening_equity"] = r.opening_equity;
-  d["closing_equity"] = r.closing_equity;
-  d["halted"] = r.halted;
-  d["total_return"] = r.total_return;
-  d["sharpe"] = r.sharpe;
-  d["annualized_sharpe"] = r.annualized_sharpe;
-  d["max_drawdown"] = r.max_drawdown;
-  d["sortino"] = r.sortino;
-  d["turnover"] = r.turnover;
-  d["commission_paid"] = r.commission_paid;
-  d["tax_paid"] = r.tax_paid;
-  d["slippage_paid"] = r.slippage_paid;
+  d["opening_equity"] = r.opening_equity_;
+  d["closing_equity"] = r.closing_equity_;
+  d["halted"] = r.halted_;
+  d["total_return"] = r.total_return_;
+  d["sharpe"] = r.sharpe_;
+  d["annualized_sharpe"] = r.annualized_sharpe_;
+  d["max_drawdown"] = r.max_drawdown_;
+  d["sortino"] = r.sortino_;
+  d["turnover"] = r.turnover_;
+  d["commission_paid"] = r.commission_paid_;
+  d["tax_paid"] = r.tax_paid_;
+  d["slippage_paid"] = r.slippage_paid_;
   d["rejected"] = rejected;
   d["refused"] = refused;
-  d["unfilled"] = r.unfilled;
-  d["gaps"] = r.gaps;
-  d["unvalued_bars"] = r.unvalued_bars;
-  d["aborted"] = r.aborted;
-  d["overdrawn_bars"] = r.overdrawn_bars;
-  d["unchecked_fill_causality"] = r.unchecked_fill_causality;
-  d["lowest_cash"] = r.lowest_cash;
-  d["market_price_rule"] = r.market_price_rule;
-  d["market_fills_by_rule"] = r.market_fills_by_rule;
-  d["expired_day_orders"] = r.expired_day_orders;
-  d["multiple_instruments"] = r.multiple_instruments;
-  d["cost_totals_incomplete"] = r.cost_totals_incomplete;
-  d["volume_ignored"] = r.volume_ignored;
-  d["bar_tape_unverified"] = r.bar_tape_unverified;
-  d["sellable_is_whole_holding"] = r.sellable_is_whole_holding;
-  d["buying_power_is_ledger_cash"] = r.buying_power_is_ledger_cash;
-  d["periods_per_year"] = r.periods_per_year;
-  d["currency"] = r.currency;
+  d["unfilled"] = r.unfilled_;
+  d["gaps"] = r.gaps_;
+  d["unvalued_bars"] = r.unvalued_bars_;
+  d["aborted"] = r.aborted_;
+  d["overdrawn_bars"] = r.overdrawn_bars_;
+  d["unchecked_fill_causality"] = r.unchecked_fill_causality_;
+  d["lowest_cash"] = r.lowest_cash_;
+  d["market_price_rule"] = r.market_price_rule_;
+  d["market_fills_by_rule"] = r.market_fills_by_rule_;
+  d["expired_day_orders"] = r.expired_day_orders_;
+  d["multiple_instruments"] = r.multiple_instruments_;
+  d["cost_totals_incomplete"] = r.cost_totals_incomplete_;
+  d["volume_ignored"] = r.volume_ignored_;
+  d["bar_tape_unverified"] = r.bar_tape_unverified_;
+  d["sellable_is_whole_holding"] = r.sellable_is_whole_holding_;
+  d["buying_power_is_ledger_cash"] = r.buying_power_is_ledger_cash_;
+  d["periods_per_year"] = r.periods_per_year_;
+  d["currency"] = r.currency_;
   return d;
 }
 
@@ -96,9 +96,9 @@ void feed_bars(
   const auto s = checked_scale(scale);
   const auto count = static_cast<std::int64_t>(replay.symbol_count());
   Block block;
-  block.symbol.reserve(n);
-  block.bars.reserve(n);
-  block.ends.reserve(n);
+  block.symbol_.reserve(n);
+  block.bars_.reserve(n);
+  block.ends_.reserve(n);
   for (std::size_t i = 0; i < n; ++i) {
     if (symbol(i) < 0 || symbol(i) >= count) {
       throw std::invalid_argument(
@@ -106,9 +106,9 @@ void feed_bars(
         std::to_string(count) + " symbols"
       );
     }
-    block.symbol.push_back(static_cast<std::size_t>(symbol(i)));
-    block.bars.push_back(bar_of(time(i), open(i), high(i), low(i), close(i), volume(i), s, i));
-    block.ends.push_back(atl::bar_period_end(block.bars.back(), replay.interval(), replay.stamp()));
+    block.symbol_.push_back(static_cast<std::size_t>(symbol(i)));
+    block.bars_.push_back(bar_of(time(i), open(i), high(i), low(i), close(i), volume(i), s, i));
+    block.ends_.push_back(atl::bar_period_end(block.bars_.back(), replay.interval(), replay.stamp()));
   }
   replay.feed_block(block);
 }

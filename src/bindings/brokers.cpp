@@ -27,21 +27,21 @@ NB_MODULE(_brokers, m) {
   m.doc() = "algotradelib's live run at a broker, driven by a Python strategy";
   nb::class_<pyatl::BrokerRun>(m, "BrokerRun")
     .def(nb::init<>())
-    .def_rw("broker", &pyatl::BrokerRun::broker)
-    .def_rw("interval", &pyatl::BrokerRun::interval)
+    .def_rw("broker", &pyatl::BrokerRun::broker_)
+    .def_rw("interval", &pyatl::BrokerRun::interval_)
     .def_prop_rw(
       "journal", nullptr,
       [](pyatl::BrokerRun& asked, const std::string& text) {
-        asked.journal = std::filesystem::u8path(text);
+        asked.journal_ = std::filesystem::u8path(text);
       }
     )
-    .def_rw("env", &pyatl::BrokerRun::env)
-    .def_rw("symbols", &pyatl::BrokerRun::symbols)
-    .def_rw("warmup", &pyatl::BrokerRun::warmup)
-    .def_rw("amounts", &pyatl::BrokerRun::amounts)
-    .def_rw("max_orders_per_minute", &pyatl::BrokerRun::max_orders_per_minute)
+    .def_rw("env", &pyatl::BrokerRun::env_)
+    .def_rw("symbols", &pyatl::BrokerRun::symbols_)
+    .def_rw("warmup", &pyatl::BrokerRun::warmup_)
+    .def_rw("amounts", &pyatl::BrokerRun::amounts_)
+    .def_rw("max_orders_per_minute", &pyatl::BrokerRun::max_orders_per_minute_)
     .def_prop_rw("lock_folder", nullptr, [](pyatl::BrokerRun& asked, const std::string& text) {
-      asked.lock_folder = std::filesystem::u8path(text);
+      asked.lock_folder_ = std::filesystem::u8path(text);
     });
   m.def(
     "trade",

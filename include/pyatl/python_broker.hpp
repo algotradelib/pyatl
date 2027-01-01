@@ -521,16 +521,16 @@ TradeResult trade_python_as(
     },
     dated
   );
-  stated.unique_references = nb::cast<bool>(nb::getattr(broker, "unique_order_references", nb::bool_(false)));
+  stated.unique_references_ = nb::cast<bool>(nb::getattr(broker, "unique_order_references", nb::bool_(false)));
   const auto operations = [&] {
     if constexpr (dated) {
-      return Operations(broker, calendar, stated.market, time.now);
+      return Operations(broker, calendar, stated.market_, time.now_);
     } else {
-      return Operations(broker, stated.market, time.now);
+      return Operations(broker, stated.market_, time.now_);
     }
   };
-  const auto client = std::make_shared<Client>(operations(), time.now);
-  return at_market(strategy, stated.market, asked, [&](auto held, LiveRun& run) {
+  const auto client = std::make_shared<Client>(operations(), time.now_);
+  return at_market(strategy, stated.market_, asked, [&](auto held, LiveRun& run) {
     return trade_at_own<Operations>(std::move(held), run, client, stated, asked, time);
   });
 }

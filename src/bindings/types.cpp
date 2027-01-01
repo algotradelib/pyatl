@@ -56,15 +56,15 @@ void pyatl::bind_types(nb::module_& m) {
     "volume : float\n"
     "    The volume traded.\n"
   )
-    .def_ro("symbol", &Bar::symbol, "The symbol the bar is for.")
-    .def_ro("time", &Bar::time, "The period end, ns since the epoch (UTC).")
-    .def_ro("open", &Bar::open, "The open price; NaN when the source has no open.")
-    .def_ro("high", &Bar::high, "The high price.")
-    .def_ro("low", &Bar::low, "The low price.")
-    .def_ro("close", &Bar::close, "The close price.")
-    .def_ro("volume", &Bar::volume, "The volume traded.")
+    .def_ro("symbol", &Bar::symbol_, "The symbol the bar is for.")
+    .def_ro("time", &Bar::time_, "The period end, ns since the epoch (UTC).")
+    .def_ro("open", &Bar::open_, "The open price; NaN when the source has no open.")
+    .def_ro("high", &Bar::high_, "The high price.")
+    .def_ro("low", &Bar::low_, "The low price.")
+    .def_ro("close", &Bar::close_, "The close price.")
+    .def_ro("volume", &Bar::volume_, "The volume traded.")
     .def("__repr__", [](const Bar& b) {
-      return "Bar(" + b.symbol + ", time=" + std::to_string(b.time) + ", close=" + std::to_string(b.close) + ")";
+      return "Bar(" + b.symbol_ + ", time=" + std::to_string(b.time_) + ", close=" + std::to_string(b.close_) + ")";
     });
 
   nb::class_<Context>(

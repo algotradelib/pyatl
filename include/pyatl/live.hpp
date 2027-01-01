@@ -150,7 +150,7 @@ inline TradeResult trade(
 /** Calls `trade` with the strategy held back and its `LiveRun`, for a run at a broker. Call it with the GIL held. */
 template <class Trade>
 TradeResult at_market(nb::handle strategy, const atl::BrokerMarket& market, const BrokerRun& asked, Trade trade) {
-  Handlers handlers(strategy, ids_of(market, asked.symbols), atl::Currency(std::string(market.currency_)));
+  Handlers handlers(strategy, ids_of(market, asked.symbols_), atl::Currency(std::string(market.currency_)));
   LiveRun run(true);
   return hold_back<PyOnBar, PyOnBars>(handlers, run, asked.amount("limit_offset"), [&](auto held) {
     return trade(std::move(held), run);
@@ -159,7 +159,7 @@ TradeResult at_market(nb::handle strategy, const atl::BrokerMarket& market, cons
 
 /** Trades at a built-in broker until a stop. **This places orders.** Call it with the GIL held, on the main thread. */
 inline TradeResult trade_at_broker(nb::handle strategy, const BrokerRun& asked) {
-  return at_broker(asked.broker, [&](auto tag) {
+  return at_broker(asked.broker_, [&](auto tag) {
     using Client = typename decltype(tag)::type;
     return at_market(strategy, *SetupOf<Client>::market, asked, [&asked](auto held, LiveRun& run) {
       return trade_at<Client>(std::move(held), run, asked);
