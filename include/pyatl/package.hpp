@@ -21,6 +21,15 @@ struct Package {
   static constexpr std::size_t first_row = 0;
   using Error = nb::python_error;
 
+  /** `name=value` as Python writes it. */
+  static std::string argument(const std::string& name, const std::string& value) {
+    return name + "=\"" + value + "\"";
+  }
+
+  static std::string property(const std::string& object, const std::string& name) {
+    return object + "." + name;
+  }
+
   /** The exception's type and message, without its traceback. */
   static std::string describe(Error& error) noexcept {
     try {

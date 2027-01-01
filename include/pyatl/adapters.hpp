@@ -79,6 +79,10 @@ private:
 struct LifecycleHandlers {
   Handlers* h;
 
+  void check() const {
+    h->check();
+  }
+
   template <class Ctx>
   void on_start(Ctx& ctx) {
     call(h->on_start, ctx);

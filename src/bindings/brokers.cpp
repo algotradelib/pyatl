@@ -1,6 +1,6 @@
 #include "result.hpp"
 
-#include <pyatl/brokers.hpp>
+#include <pyatl/live.hpp>
 #include <pyatl/python_broker.hpp>
 
 // Compiles Boost.JSON in, so a wheel needs no Boost library.
@@ -15,8 +15,10 @@
 #include <nanobind/stl/vector.h>
 
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace nb = nanobind;
 using namespace nb::literals;
@@ -56,6 +58,18 @@ NB_MODULE(_brokers, m) {
     "strategy"_a, "broker"_a, "asked"_a
   );
   m.def("names", &pyatl::broker_names);
-  m.def("login_prompts", &pyatl::login_prompts, "broker"_a, "env"_a.none());
-  m.def("login_document", &pyatl::login_document, "broker"_a, "env"_a, "answers"_a);
+  m.def(
+    "login_prompts",
+    [](const std::string& broker, const std::optional<std::string>& env) {
+      return pyatl::login_prompts(pyatl::Package{}, broker, env);
+    },
+    "broker"_a, "env"_a.none()
+  );
+  m.def(
+    "login_document",
+    [](const std::string& broker, const std::string& env, const std::vector<std::string>& answers) {
+      return pyatl::login_document(pyatl::Package{}, broker, env, answers);
+    },
+    "broker"_a, "env"_a, "answers"_a
+  );
 }

@@ -1,21 +1,18 @@
 #pragma once
 
-#include <pyatl/steps.hpp>
+#include <pyatl/live.hpp>
 
 #include <algotradelib/adapter>
 #include <algotradelib/broker>
 #include <algotradelib/live>
-#include <algotradelib/network>
 
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
 
-#include <algorithm>
-#include <array>
-#include <cctype>
 #include <chrono>
 #include <cmath>
-#include <cstddef>
 #include <functional>
 #include <map>
 #include <memory>
@@ -23,112 +20,10 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace pyatl {
-
-namespace python {
-
-template <class Enum, std::size_t N>
-using Names = std::array<std::pair<std::string_view, Enum>, N>;
-
-inline constexpr Names<atl::Country, 2> countries{{{"KR", atl::Country::KR}, {"US", atl::Country::US}}};
-inline constexpr Names<atl::OrderSide, 2> sides{{{"buy", atl::OrderSide::BUY}, {"sell", atl::OrderSide::SELL}}};
-inline constexpr Names<atl::OrderType, 3> types{
-  {{"limit", atl::OrderType::LIMIT}, {"market", atl::OrderType::MARKET}, {"unknown", atl::OrderType::UNKNOWN}}
-};
-inline constexpr Names<atl::TimeInForce, 5> times_in_force{{
-  {"day", atl::TimeInForce::DAY},
-  {"ioc", atl::TimeInForce::IMMEDIATE_OR_CANCEL},
-  {"fok", atl::TimeInForce::FILL_OR_KILL},
-  {"gtc", atl::TimeInForce::GOOD_TILL_CANCELLED},
-  {"unknown", atl::TimeInForce::UNKNOWN},
-}};
-inline constexpr Names<atl::OrderSession, 2> sessions{
-  {{"regular", atl::OrderSession::REGULAR}, {"unknown", atl::OrderSession::UNKNOWN}}
-};
-inline constexpr Names<atl::OrderStatus, 6> statuses{{
-  {"open", atl::OrderStatus::PENDING},
-  {"partially_filled", atl::OrderStatus::PARTIAL_FILLED},
-  {"filled", atl::OrderStatus::FILLED},
-  {"canceled", atl::OrderStatus::CANCELED},
-  {"rejected", atl::OrderStatus::REJECTED},
-  {"unknown", atl::OrderStatus::UNKNOWN},
-}};
-
-/** @brief `value`'s name, or "" for one not in `names`. */
-template <class Enum, std::size_t N>
-std::string name_of(const Names<Enum, N>& names, Enum value) {
-  for (const auto& [name, named] : names) {
-    if (named == value) {
-      return std::string(name);
-    }
-  }
-  return "";
-}
-
-/** @throws std::invalid_argument naming `field` for a text not in `names`. */
-template <class Enum, std::size_t N>
-Enum value_of(const Names<Enum, N>& names, const std::string& text, const char* field) {
-  std::string listed;
-  for (const auto& [name, value] : names) {
-    if (name == text) {
-      return value;
-    }
-    listed += (listed.empty() ? "'" : ", '") + std::string(name) + "'";
-  }
-  throw std::invalid_argument(std::string(field) + " is " + listed + ", not '" + text + "'");
-}
-
-/** @brief `text` as "HH:MM" from midnight, or for an offset "+HH:MM" or "-HH:MM". @throws std::invalid_argument. */
-inline std::chrono::minutes minutes_of(const std::string& text, bool offset, const char* field) {
-  const std::size_t sign = offset && !text.empty() && (text[0] == '+' || text[0] == '-') ? 1 : 0;
-  const auto digit = [&text, sign](std::size_t i) {
-    return std::isdigit(static_cast<unsigned char>(text[sign + i])) != 0;
-  };
-  if (
-    text.size() != sign + 5 || (offset && sign == 0) || text[sign + 2] != ':' || !digit(0) || !digit(1) || !digit(3) ||
-    !digit(4)
-  ) {
-    throw std::invalid_argument(
-      std::string(field) + " is " + (offset ? "\"+HH:MM\"" : "\"HH:MM\"") + ", not '" + text + "'"
-    );
-  }
-  const int hours = std::stoi(text.substr(sign, 2)), minutes = std::stoi(text.substr(sign + 3, 2));
-  if (minutes > 59 || hours * 60 + minutes > 24 * 60) {
-    throw std::invalid_argument(std::string(field) + " is past 24:00: '" + text + "'");
-  }
-  return std::chrono::minutes((sign == 1 && text[0] == '-' ? -1 : 1) * (hours * 60 + minutes));
-}
-
-/** @brief The broker's `market`; its currency is a view of `currency`. @throws std::invalid_argument. */
-inline atl::BrokerMarket market_of(nb::handle broker, std::string& currency) {
-  const nb::object market = broker.attr("market");
-  const auto field = [&market](const char* name) {
-    return nb::cast<std::string>(market.attr(name));
-  };
-  const auto venue = atl::value_named(atl::all_venues, atl::venue_name, field("venue"));
-  if (!venue) {
-    throw std::invalid_argument(
-      "market.venue is 'KRX', 'NXT', 'COMBINED' or 'unspecified', not '" + field("venue") + "'"
-    );
-  }
-  currency = atl::Currency(field("currency")).str();
-  atl::BrokerMarket stated{
-    value_of(countries, field("country"), "market.country"), *venue, atl::Venue::UNSPECIFIED, currency
-  };
-  stated.open_ = minutes_of(field("open"), false, "market.open");
-  stated.close_ = minutes_of(field("close"), false, "market.close");
-  stated.utc_offset_ = minutes_of(field("utc_offset"), true, "market.utc_offset");
-  if (stated.close_ <= stated.open_) {
-    throw std::invalid_argument("market.open is before market.close");
-  }
-  return stated;
-}
-
-} // namespace python
 
 /**
  * @brief A broker written in Python, as `adapter::BasicBroker`'s operations: calls the object's methods, taking the GIL
@@ -136,7 +31,7 @@ inline atl::BrokerMarket market_of(nb::handle broker, std::string& currency) {
  *
  * `Refused` raised by a method is the broker's refusal; any other exception, and an answer that does not convert, is
  * `PROTOCOL` with `reached_broker_`: a failed read, or for a write an unknown outcome. A `KeyboardInterrupt` is that too,
- * and is kept in the run's `Failure`. Each method checks the hold just before calling Python.
+ * and is kept in the run's `LiveRun`. Each method checks the hold just before calling Python.
  * @tparam WithBuyingPower Whether the object has `buying_power()`.
  */
 template <bool WithBuyingPower>
@@ -190,9 +85,9 @@ public:
     return nb::cast<std::string>(account);
   }
 
-  /** @brief Keeps a `KeyboardInterrupt` raised in a later call in `failure`, which must outlive those calls. */
-  void keep_interrupts_in(Failure& failure) noexcept {
-    failure_ = &failure;
+  /** @brief Keeps a `KeyboardInterrupt` raised in a later call in `run`, which must outlive those calls. */
+  void keep_interrupts_in(LiveRun& run) noexcept {
+    run_ = &run;
   }
 
   atl::Result<atl::QuoteSnapshot> quote(const atl::InstrumentId& id, const atl::adapter::HoldCheck& held) {
@@ -215,22 +110,8 @@ public:
     return ask<atl::BarSeries>(
       "bars", held, bars_,
       [&](nb::handle answer) {
-        auto series = nb::cast<Series>(series_(query.instrument_.symbol_, answer, interval, "open", 8));
-        atl::BarSeries out;
-        out.instrument_ = query.instrument_;
-        out.interval_ = query.interval_;
-        out.stamp_ = atl::BarStamp::OPEN;
-        out.currency_ = currency_;
-        const auto count = static_cast<std::size_t>(std::max(query.count_, 0));
-        out.bars_.assign(series.bars.end() - std::min(count, series.bars.size()), series.bars.end());
-        for (auto& bar : out.bars_) {
-          if (bar.open_) {
-            bar.open_ = atl::decimal_normalized(*bar.open_);
-          }
-          for (auto* value : {&bar.high_, &bar.low_, &bar.close_, &bar.volume_}) {
-            *value = atl::decimal_normalized(*value);
-          }
-        }
+        auto out =
+          own_bars(nb::cast<Series>(series_(query.instrument_.symbol_, answer, interval, "open", 8)), query, currency_);
         out.received_at_ = now_();
         return out;
       },
@@ -288,20 +169,18 @@ public:
     nb::object order;
     try {
       order = order_(
-        nb::arg("symbol") = request.instrument_.symbol_,
-        nb::arg("side") = python::name_of(python::sides, request.side_),
-        nb::arg("type") = python::name_of(python::types, request.type_),
-        nb::arg("quantity") = decimal(request.quantity_),
+        nb::arg("symbol") = request.instrument_.symbol_, nb::arg("side") = names::name_of(names::sides, request.side_),
+        nb::arg("type") = names::name_of(names::types, request.type_), nb::arg("quantity") = decimal(request.quantity_),
         nb::arg("limit") = request.price_ ? decimal(*request.price_) : nb::none(),
-        nb::arg("time_in_force") = python::name_of(python::times_in_force, request.time_in_force_),
-        nb::arg("session") = python::name_of(python::sessions, request.session_)
+        nb::arg("time_in_force") = names::name_of(names::times_in_force, request.time_in_force_),
+        nb::arg("session") = names::name_of(names::sessions, request.session_)
       );
     } catch (nb::python_error& unbuilt) {
       auto unsent = unknown<std::string>("place", unbuilt);
       unsent.error().reached_broker_ = false;
       return unsent;
     } catch (const std::exception& unbuilt) {
-      return error(atl::ErrorCategory::INVALID_ARGUMENT, false, std::string("not sent: ") + unbuilt.what());
+      return own_error(atl::ErrorCategory::INVALID_ARGUMENT, false, std::string("not sent: ") + unbuilt.what());
     }
     auto reference = ask<std::string>(
       "place", held, place_,
@@ -325,7 +204,7 @@ public:
     nb::gil_scoped_acquire gil;
     const auto order = orders_.find(reference);
     if (order == orders_.end()) {
-      return error(atl::ErrorCategory::INVALID_ARGUMENT, false, "not sent: the order was not placed by this run");
+      return own_error(atl::ErrorCategory::INVALID_ARGUMENT, false, "not sent: the order was not placed by this run");
     }
     auto cancelled = ask<bool>(
       "cancel", held, cancel_,
@@ -391,23 +270,15 @@ protected:
       }
       return unknown<T>(what, raised);
     } catch (const std::exception& raised) {
-      return error(atl::ErrorCategory::PROTOCOL, true, std::string(what) + ": " + raised.what());
+      return own_error(atl::ErrorCategory::PROTOCOL, true, std::string(what) + ": " + raised.what());
     }
     try {
       return atl::Result<T>(convert(answer));
     } catch (nb::python_error& raised) {
       return unknown<T>(what, raised);
     } catch (const std::exception& unreadable) {
-      return error(atl::ErrorCategory::PROTOCOL, true, std::string(what) + "'s answer: " + unreadable.what());
+      return own_error(atl::ErrorCategory::PROTOCOL, true, std::string(what) + "'s answer: " + unreadable.what());
     }
-  }
-
-  static atl::BrokerError error(atl::ErrorCategory category, bool reached, std::string message) {
-    atl::BrokerError error;
-    error.category_ = category;
-    error.reached_broker_ = reached;
-    error.message_ = std::move(message);
-    return error;
   }
 
   /** `PROTOCOL` for what `raised` says; a `KeyboardInterrupt` goes on to the run, or up before it. */
@@ -421,28 +292,22 @@ protected:
     } catch (const std::exception&) {
     }
     if (!raised.matches(PyExc_Exception)) {
-      if (failure_ == nullptr) {
+      if (run_ == nullptr) {
         throw std::move(raised);
       }
-      failure_->keep(std::move(raised));
+      run_->keep(std::move(raised));
     }
-    return atl::Result<T>(error(atl::ErrorCategory::PROTOCOL, true, std::move(text)));
+    return atl::Result<T>(own_error(atl::ErrorCategory::PROTOCOL, true, std::move(text)));
   }
 
   static atl::BrokerError refusal(nb::handle refused) {
-    atl::BrokerError error;
-    error.category_ = atl::ErrorCategory::INVALID_ARGUMENT;
-    error.broker_code_ = nb::cast<std::string>(refused.attr("code"));
-    error.message_ = nb::cast<std::string>(refused.attr("message"));
-    if (const nb::object wait = refused.attr("retry_after"); !wait.is_none()) {
-      const auto seconds = nb::cast<double>(wait);
-      if (!(seconds >= 0 && seconds <= 86400)) {
-        throw std::invalid_argument("retry_after is 0 to 86400 seconds");
-      }
-      error.category_ = atl::ErrorCategory::RATE_LIMIT;
-      error.retry_after_ = std::chrono::seconds(static_cast<long long>(std::ceil(seconds)));
+    const auto wait = nb::cast<std::optional<double>>(refused.attr("retry_after"));
+    if (wait && !(*wait >= 0 && *wait <= 86400)) {
+      throw std::invalid_argument("retry_after is 0 to 86400 seconds");
     }
-    return error;
+    return own_refusal(
+      nb::cast<std::string>(refused.attr("code")), nb::cast<std::string>(refused.attr("message")), wait
+    );
   }
 
   atl::InstrumentId id_of(nb::handle symbol) const {
@@ -497,12 +362,12 @@ protected:
       throw std::invalid_argument("reference is a non-empty str");
     }
     order.instrument_ = id_of(row.attr("symbol"));
-    order.side_ = python::value_of(python::sides, text(row.attr("side"), "side"), "side");
-    order.type_ = python::value_of(python::types, text(row.attr("type"), "type"), "type");
+    order.side_ = names::value_of(names::sides, text(row.attr("side"), "side"), "side");
+    order.type_ = names::value_of(names::types, text(row.attr("type"), "type"), "type");
     order.time_in_force_ =
-      python::value_of(python::times_in_force, text(row.attr("time_in_force"), "time_in_force"), "time_in_force");
-    order.session_ = python::value_of(python::sessions, text(row.attr("session"), "session"), "session");
-    order.status_ = python::value_of(python::statuses, text(row.attr("status"), "status"), "status");
+      names::value_of(names::times_in_force, text(row.attr("time_in_force"), "time_in_force"), "time_in_force");
+    order.session_ = names::value_of(names::sessions, text(row.attr("session"), "session"), "session");
+    order.status_ = names::value_of(names::statuses, text(row.attr("status"), "status"), "status");
     order.quantity_ = amount(row.attr("quantity"), "quantity");
     order.price_ = optional_amount(row.attr("limit"), "limit");
     order.currency_ = currency_;
@@ -516,7 +381,7 @@ protected:
   atl::Venue venue_;
   atl::Currency currency_;
   std::function<TimePoint()> now_;
-  Failure* failure_{nullptr};
+  LiveRun* run_{nullptr};
   nb::object connect_, quote_, bars_, holdings_, instrument_, place_, cancel_, working_orders_, order_history_,
     buying_power_;
   nb::object order_, refused_, series_, decimal_, date_, datetime_;
@@ -552,15 +417,7 @@ public:
     auto answer = read(country, from, held);
     if (!answer) {
       failed_ = true;
-      const auto& error = answer.error();
-      const char* kind = "failed";
-      if (error.category_ == atl::ErrorCategory::RATE_LIMIT) {
-        kind = "was rate-limited";
-      } else if (error.category_ == atl::ErrorCategory::INVALID_ARGUMENT) {
-        kind = "was refused";
-      }
-      const auto text = error.broker_code_.empty() ? error.message_ : error.broker_code_ + ": " + error.message_;
-      PySys_FormatStderr("pyatl: a calendar read %s: %s\n", kind, text.c_str());
+      LiveRun::print(calendar_failure(answer.error()));
     }
     return answer;
   }
@@ -575,9 +432,7 @@ private:
     atl::Country country, const std::optional<atl::Date>& from, const atl::adapter::HoldCheck& held
   ) {
     if (country != this->country_) {
-      return this->error(
-        atl::ErrorCategory::INVALID_ARGUMENT, false, "not sent: the broker's calendar is its market's"
-      );
+      return own_error(atl::ErrorCategory::INVALID_ARGUMENT, false, "not sent: the broker's calendar is its market's");
     }
     const auto first = from.value_or(window_.local_date(this->now_()));
     nb::object start;
@@ -593,11 +448,7 @@ private:
         out.country_ = this->country_;
         for (nb::handle row : answer) {
           try {
-            auto day = day_of(row);
-            if (!out.days_.empty() && !(out.days_.back().date_ < day.date_)) {
-              throw std::invalid_argument("date is after the row before's");
-            }
-            out.days_.push_back(std::move(day));
+            add_day(out, day_of(row));
           } catch (nb::python_error&) {
             throw;
           } catch (const std::exception& unusable) {
@@ -628,24 +479,7 @@ private:
     const auto midnight = this->time_of(
       this->datetime_(date.attr("year"), date.attr("month"), date.attr("day"), nb::arg("tzinfo") = zone_), "date"
     );
-    if (day.open_ && !day.regular_) {
-      day.regular_ = atl::SessionHours{window_.opens_at(midnight), window_.closes_at(midnight)};
-    }
-    const auto& regular = day.regular_;
-    const auto& extended = day.extended_;
-    if (regular && !(regular->opens_at_ < regular->closes_at_)) {
-      throw std::invalid_argument("regular opens before it closes");
-    }
-    if (
-      regular && extended && !(extended->opens_at_ <= regular->opens_at_ && regular->closes_at_ <= extended->closes_at_)
-    ) {
-      throw std::invalid_argument("extended contains regular");
-    }
-    for (const auto* hours : {&regular, &extended}) {
-      if (*hours && ((*hours)->opens_at_ < midnight || midnight + std::chrono::hours(24) < (*hours)->closes_at_)) {
-        throw std::invalid_argument("regular and extended fall within the date in market.utc_offset");
-      }
-    }
+    check_day(day, midnight, window_);
     return day;
   }
 
@@ -670,78 +504,35 @@ TradeResult trade_python_as(
   nb::handle strategy, nb::handle broker, nb::handle calendar, const BrokerRun& asked, const RunTime& time
 ) {
   using Client = atl::adapter::BasicBroker<Operations>;
-  using Session = atl::BlockingSession<Client>;
   static constexpr bool dated = atl::BrokerTraits<Client>::has_calendar; // static: MSVC reads it in a lambda
-  const auto name = nb::cast<std::string>(broker.attr("name"));
-  const auto plain = [](unsigned char letter) {
-    return std::isalnum(letter) != 0 || letter == '-' || letter == '_';
-  };
-  if (name.empty() || !std::all_of(name.begin(), name.end(), plain)) {
-    throw std::invalid_argument("the broker's name is letters, digits, '-' and '_', not '" + name + "'");
-  }
-  std::string currency;
-  const auto market = python::market_of(broker, currency);
-  std::vector<atl::BarInterval> intervals;
-  for (nb::handle interval : broker.attr("intervals")) {
-    intervals.push_back(parse_interval(nb::cast<std::string>(interval)));
-  }
-  if (
-    !dated && std::find(intervals.begin(), intervals.end(), atl::BarInterval{1, atl::BarUnit::DAY}) == intervals.end()
-  ) {
-    throw std::invalid_argument(name + ".intervals has no '1d': the run proves the market day with the daily bar");
-  }
-  const bool unique = nb::cast<bool>(nb::getattr(broker, "unique_order_references", nb::bool_(false)));
+  nb::object market;
+  OwnBroker stated(
+    Package{}, nb::cast<std::string>(broker.attr("name")),
+    [&](const char* name) {
+      if (!market.is_valid()) {
+        market = broker.attr("market");
+      }
+      return nb::cast<std::string>(market.attr(name));
+    },
+    [&broker](auto add) {
+      for (nb::handle interval : broker.attr("intervals")) {
+        add(nb::cast<std::string>(interval));
+      }
+    },
+    dated
+  );
+  stated.unique_references = nb::cast<bool>(nb::getattr(broker, "unique_order_references", nb::bool_(false)));
   const auto operations = [&] {
     if constexpr (dated) {
-      return Operations(broker, calendar, market, time.now);
+      return Operations(broker, calendar, stated.market, time.now);
     } else {
-      return Operations(broker, market, time.now);
+      return Operations(broker, stated.market, time.now);
     }
   };
   const auto client = std::make_shared<Client>(operations(), time.now);
-  const auto env = asked.env.value_or("demo");
-  if (env != "demo" && env != "real") {
-    throw std::invalid_argument("env is 'demo' or 'real', not '" + env + "'");
-  }
-  using MarketData = std::conditional_t<dated, Session, atl::live::TradedToday<Session>>;
-  const auto run = broker_settings<MarketData>(
-    asked, name, market, Operations::has_buying_power, [&intervals](atl::BarInterval interval) {
-      return std::find(intervals.begin(), intervals.end(), interval) != intervals.end();
-    }
-  );
-
-  const RunLock lock(lock_folder_of(asked), name + "-" + env);
-  const auto account = client->operations().connect(env);
-  const auto scope = atl::network::token_identity(name, env, account);
-  if (scope.empty()) {
-    throw std::runtime_error("OpenSSL could not compute the journal's digest");
-  }
-  Session session(client, atl::adapter::BasicAccount{});
-  PySys_FormatStderr(
-    "pyatl: trading at %s (%s), journal %s\n", name.c_str(), env.c_str(), atl::path_text(asked.journal).c_str()
-  );
-  atl::live::StartBudget budget;
-  const auto steps = [&](auto& market_data, const std::function<bool()>& phase_note) {
-    return run_steps(
-      strategy, session, market_data, asked.journal, scope, run, asked.warmup, RunFacts{unique, market.utc_offset_},
-      asked.amount("limit_offset"),
-      [&](Failure& failure) {
-        client->operations().keep_interrupts_in(failure);
-        return broker_clock(failure, time);
-      },
-      budget, budget, phase_note
-    );
-  };
-  if constexpr (dated) {
-    return steps(session, [&client] {
-      return !client->operations().failed();
-    });
-  } else {
-    MarketData market_data(session, market.country_, run.window_, run.universe_, time.now);
-    return steps(market_data, [] {
-      return true;
-    });
-  }
+  return at_market(strategy, stated.market, asked, [&](auto held, LiveRun& run) {
+    return trade_at_own<Operations>(std::move(held), run, client, stated, asked, time);
+  });
 }
 
 /**

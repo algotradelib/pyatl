@@ -2,7 +2,6 @@
 
 #include <pyatl/live.hpp>
 #include <pyatl/python_broker.hpp>
-#include <pyatl/steps.hpp>
 
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
@@ -17,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -27,7 +27,8 @@ namespace {
  * The mock broker's session, with faults named in `fault`: "refused cancel" refuses the first cancel; "hand order"
  * places a buy of 2 on the first symbol beside the run, "outside" one of 20 on the last; "duplicate" lists the first
  * order twice; "unfinished" lists the bar in progress as the newest row, as a broker does; "late" moves the market an
- * hour at the first reference read; "refused reference" refuses that read for the broker's rate.
+ * hour at the first reference read; "refused reference" refuses that read for the broker's rate;
+ * "ctrl-c" presses it during each place.
  */
 class Faulty : public atl::BlockingSession<atl::mock::MockClient> {
 public:
@@ -56,6 +57,14 @@ public:
     refused.category_ = atl::ErrorCategory::HTTP;
     refused.http_status_ = 400;
     client().fail_next(atl::mock::Call::CANCEL, refused);
+  }
+
+  auto place(const atl::OrderRequest& order) {
+    auto answer = BlockingSession::place(order);
+    if (has("ctrl-c")) {
+      PyErr_SetInterrupt();
+    }
+    return answer;
   }
 
   auto working_orders() {
@@ -116,23 +125,44 @@ private:
 };
 
 /** The mock market's clock, where Ctrl-C arrives in the first wait. */
-class CtrlC : public TradeClock {
+class CtrlC : public TradeClock<LiveRun> {
 public:
-  CtrlC(atl::mock::Market& market, TimePoint last_bar, Failure& failure, bool& pressed)
-  : TradeClock(market, last_bar, failure), failure_(&failure), pressed_(&pressed) {}
+  CtrlC(atl::mock::Market& market, TimePoint last_bar, LiveRun& run, bool& pressed)
+  : TradeClock(market, last_bar, run), run_(&run), pressed_(&pressed) {}
 
   void wait_for(std::chrono::nanoseconds duration) {
     TradeClock::wait_for(duration);
     if (!std::exchange(*pressed_, true)) {
       PyErr_SetInterrupt();
-      failure_->check_signals();
+      run_->check_signals();
     }
   }
 
 private:
-  Failure* failure_;
+  LiveRun* run_;
   bool* pressed_;
 };
+
+/** `run_steps` of a strategy held back; `clock_of` makes the run's clock. */
+template <class Session, class ClockOf>
+nb::dict steps(
+  nb::handle strategy, Session& session, const std::string& journal, const atl::live::RunSettings& settings, int warmup,
+  bool unique_references, const std::optional<std::string>& limit_offset, ClockOf clock_of
+) {
+  std::unordered_map<std::string, atl::InstrumentId> ids;
+  for (const auto& id : settings.universe_) {
+    ids.emplace(id.symbol_, id);
+  }
+  Handlers handlers(strategy, std::move(ids), settings.currency_);
+  LiveRun run(true);
+  return to_dict(hold_back<PyOnBar, PyOnBars>(handlers, run, limit_offset, [&](auto held) {
+    atl::live::StartBudget budget;
+    return run_steps(
+      std::move(held), run, session, session, journal, "mock:rehearsal", settings, warmup,
+      {unique_references, std::chrono::hours(-4)}, clock_of(run), budget, budget
+    );
+  }));
+}
 
 /** Hourly bars from the second on, on a grid of 0.01 but the second symbol's, which is free; the run trades the first two. */
 struct Rehearsal {
@@ -204,14 +234,9 @@ nb::list rehearse(
   nb::list out;
   for (const auto& [strategy, journal, fault] : runs) {
     Faulty session(*market.mock, fault, market.run.universe_.front(), market.last);
-    const auto clock_of = [&](Failure& failure) {
-      return TradeClock(*market.mock, market.last_bar, failure);
-    };
-    atl::live::StartBudget budget;
-    out.append(to_dict(run_steps(
-      strategy, session, session, journal, "mock:rehearsal", market.run, 1, {unique_references, std::chrono::hours(-4)},
-      "0.05", clock_of, budget, budget
-    )));
+    out.append(steps(strategy, session, journal, market.run, 1, unique_references, "0.05", [&](LiveRun& run) {
+      return TradeClock(*market.mock, market.last_bar, run);
+    }));
   }
   return out;
 }
@@ -222,14 +247,9 @@ nb::dict first_decision(
 ) {
   Rehearsal market(data, {}, {}, static_cast<std::size_t>(warmup) + 2);
   Faulty session(*market.mock, fault, market.run.universe_.front(), market.last, &market.all);
-  const auto clock_of = [&](Failure& failure) {
-    return TradeClock(*market.mock, market.last_bar, failure);
-  };
-  atl::live::StartBudget budget;
-  return to_dict(run_steps(
-    strategy, session, session, journal, "mock:rehearsal", market.run, warmup, {false, std::chrono::hours(-4)}, {},
-    clock_of, budget, budget
-  ));
+  return steps(strategy, session, journal, market.run, warmup, false, {}, [&](LiveRun& run) {
+    return TradeClock(*market.mock, market.last_bar, run);
+  });
 }
 
 /** Ctrl-C while the first reference read waits to be read again; with `owed`, the journal holds an unanswered buy. */
@@ -253,14 +273,9 @@ nb::dict interrupted(nb::handle strategy, const std::vector<Series>& data, const
   }
   Faulty session(*market.mock, "refused reference", market.run.universe_.front(), market.last);
   bool pressed = false;
-  const auto clock_of = [&](Failure& failure) {
-    return CtrlC(*market.mock, market.last_bar, failure, pressed);
-  };
-  atl::live::StartBudget budget;
-  return to_dict(run_steps(
-    strategy, session, session, journal, "mock:rehearsal", market.run, 1, {false, std::chrono::hours(-4)}, {}, clock_of,
-    budget, budget
-  ));
+  return steps(strategy, session, journal, market.run, 1, false, {}, [&](LiveRun& run) {
+    return CtrlC(*market.mock, market.last_bar, run, pressed);
+  });
 }
 
 /** The gate's holds, each step true when it went as it should. */
@@ -269,8 +284,8 @@ std::vector<bool> gate_steps(const std::vector<Series>& data) {
   const auto a = market.run.universe_[0], b = market.run.universe_[1];
   Faulty session(*market.mock, "", a, b);
   atl::mock::MarketClock clock(*market.mock);
-  atl::runner::StopSource stop;
-  Gate<Faulty, atl::mock::MarketClock> gate(session, {false, std::chrono::hours(-4)}, clock, stop);
+  LiveRun run(true);
+  Gate<Faulty, atl::mock::MarketClock, LiveRun> gate(session, {false, std::chrono::hours(-4)}, clock, run);
   const auto buy = [&](const atl::InstrumentId& id) {
     atl::OrderRequest order;
     order.instrument_ = id;

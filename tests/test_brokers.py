@@ -220,6 +220,23 @@ def test_ctrl_c_at_a_reference_read_stops_cleanly_unless_an_order_is_owed(rehear
         signal.signal(signal.SIGINT, before)
 
 
+def test_ctrl_c_during_a_place_sends_no_second_order(rehearse, tmp_path):
+    """Nothing but the gate looks for it between the two."""
+    journal = tmp_path / "run.jsonl"
+
+    def both(ctx):
+        rest(ctx)
+        ctx.buy(B, 1, limit=90)
+
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        (result,) = rehearse((Plan({3: both}), journal, "ctrl-c"))
+    finally:
+        signal.signal(signal.SIGINT, before)
+    assert (result["ending"], result["refused"]) == ("clean", 1)
+    assert sent(journal) == [(A, "place", "accepted"), (B, "place", "rejected"), (A, "cancel", "accepted")]
+
+
 def test_a_target_is_priced_off_its_last_close(tmp_path):
     days = 10
     close = np.full(days, 10_000.0)
