@@ -20,10 +20,9 @@ namespace pyatl {
 /** What a live run takes from Python, and the first exception of the run. Use it with the GIL held, except where noted. */
 class LiveRun : public Package {
 public:
+  static constexpr const char* cache_folder = "pyatl";
   static constexpr const char* lock_folder = "pyatl";
   static constexpr const char* lock_holders = "pyatl";
-  /** cmdatl's, so that one key has one token on the computer. */
-  static constexpr const char* cache_folder = "cmdatl";
   static constexpr const char* stopped_by = "Ctrl-C";
   static constexpr const char* login_function = "pyatl.login";
 

@@ -64,7 +64,7 @@ print(result.ending, result.open_orders)
 - `target(symbol, 0)` sells the whole holding, fractions included.
 - `max_order_value` values a market order at the last price; it may fill above it.
 - A read at the start refused for the broker's rate is tried twice more, as cmdatl does.
-- Access tokens and market calendars are kept where cmdatl keeps them (`$XDG_CACHE_HOME/cmdatl`, else `~/.cache/cmdatl`), so pyatl and cmdatl share one token per key.
+- Access tokens and market calendars are kept in the library's folder (`$XDG_CACHE_HOME/algotradelib`, else `~/.cache/algotradelib`), so pyatl and cmdatl share one token per key.
 
 ## Brokers
 
